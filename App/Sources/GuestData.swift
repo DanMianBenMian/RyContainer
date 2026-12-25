@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import Darwin
 
 /// An imported IPA registered in GuestData/manifest.json.
 struct InstalledApp: Codable, Identifiable, Equatable {
@@ -186,7 +187,8 @@ enum IPAInfo {
     }
 
     static func read(from ipa: URL) -> Plist? {
-        let list = runUnzip(["-Z1", ipa.path]) ?? ""
+        let listData = runUnzip(["-Z1", ipa.path]) ?? Data()
+        let list = String(data: listData, encoding: .utf8) ?? ""
         let plistEntry = list.split(separator: "\n").first {
             $0.hasPrefix("Payload/") && $0.hasSuffix(".app/Info.plist")
                 && !$0.contains("/Frameworks/")
@@ -200,16 +202,41 @@ enum IPAInfo {
                         ?? dict["CFBundleName"] as? String)
     }
 
+    /// `Process` (NSTask) is unavailable on iOS, so spawn /usr/bin/unzip via posix_spawn.
     private static func runUnzip(_ args: [String]) -> Data? {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
-        p.arguments = args
-        let out = Pipe()
-        p.standardOutput = out
-        p.standardError = Pipe()
-        do { try p.run() } catch { return nil }
-        let data = out.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
-        return p.terminationStatus == 0 ? data : nil
+        let exe = "/usr/bin/unzip"
+        var argv: [UnsafeMutablePointer<CChar>?] = [strdup(exe)]
+        for a in args { argv.append(strdup(a)) }
+        argv.append(nil)
+
+        var fds: [Int32] = [0, 0]
+        guard pipe(&fds) == 0 else {
+            for p in argv { if let p { free(p) } }
+            return nil
+        }
+        var actions = posix_spawn_file_actions_t()
+        posix_spawn_file_actions_init(&actions)
+        posix_spawn_file_actions_adddup2(&actions, fds[1], 1)
+        posix_spawn_file_actions_addclose(&actions, fds[0])
+        posix_spawn_file_actions_addclose(&actions, fds[1])
+
+        var pid: pid_t = 0
+        let rc = posix_spawn(&pid, exe, &actions, nil, &argv, nil)
+        posix_spawn_file_actions_destroy(&actions)
+        close(fds[1])
+        for p in argv { if let p { free(p) } }
+        guard rc == 0 else { close(fds[0]); return nil }
+
+        var data = Data()
+        var buf = [UInt8](repeating: 0, count: 8192)
+        while true {
+            let n = read(fds[0], &buf, buf.count)
+            if n <= 0 { break }
+            data.append(buf, count: n)
+        }
+        close(fds[0])
+        var status: Int32 = 0
+        waitpid(pid, &status, 0)
+        return status == 0 ? data : nil
     }
 }

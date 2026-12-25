@@ -58,29 +58,29 @@ final class RyHostBridge {
         let op = req.op
         switch op {
         case UInt32(RY_BR_SOCKET_CONNECT):
-            guard let cstr = UnsafePointer<CChar>(bitPattern: UInt(req.arg0)) else { return RY_BR_ERR_BADREQ }
+            guard let cstr = UnsafePointer<CChar>(bitPattern: UInt(req.arg0)) else { return Int32(RY_BR_ERR_BADREQ) }
             let target = String(cString: cstr)
             let fd = connectTCP(target)
-            guard fd >= 0 else { return RY_BR_ERR_HOST }
+            guard fd >= 0 else { return Int32(RY_BR_ERR_HOST) }
             lock.lock()
             let h = nextHandle; nextHandle += 1
             sockets[h] = fd
             lock.unlock()
             resp.pointee.handle = h
-            return RY_BR_OK
+            return Int32(RY_BR_OK)
 
         case UInt32(RY_BR_SOCKET_SEND):
-            guard let buf = UnsafeRawPointer(bitPattern: UInt(req.arg0)), req.arg1 > 0 else { return RY_BR_ERR_BADREQ }
+            guard let buf = UnsafeRawPointer(bitPattern: UInt(req.arg0)), req.arg1 > 0 else { return Int32(RY_BR_ERR_BADREQ) }
             let fd = socketFor(req.handle)
-            guard fd >= 0 else { return RY_BR_ERR_HOST }
+            guard fd >= 0 else { return Int32(RY_BR_ERR_HOST) }
             let n = send(fd, buf, Int(req.arg1), 0)
             resp.pointee.value = n >= 0 ? UInt64(n) : 0
             return n >= 0 ? RY_BR_OK : RY_BR_ERR_HOST
 
         case UInt32(RY_BR_SOCKET_RECV):
-            guard let buf = UnsafeMutableRawPointer(bitPattern: UInt(req.arg0)), req.arg1 > 0 else { return RY_BR_ERR_BADREQ }
+            guard let buf = UnsafeMutableRawPointer(bitPattern: UInt(req.arg0)), req.arg1 > 0 else { return Int32(RY_BR_ERR_BADREQ) }
             let fd = socketFor(req.handle)
-            guard fd >= 0 else { return RY_BR_ERR_HOST }
+            guard fd >= 0 else { return Int32(RY_BR_ERR_HOST) }
             let n = recv(fd, buf, Int(req.arg1), 0)
             resp.pointee.value = n > 0 ? UInt64(n) : 0
             return n >= 0 ? RY_BR_OK : RY_BR_ERR_HOST
@@ -90,13 +90,13 @@ final class RyHostBridge {
             let fd = sockets.removeValue(forKey: req.handle)
             lock.unlock()
             if let fd { _ = close(fd) }
-            return RY_BR_OK
+            return Int32(RY_BR_OK)
 
         case UInt32(RY_BR_CAMERA_START):
             return startCamera() ? RY_BR_OK : RY_BR_ERR_HOST
 
         case UInt32(RY_BR_CAMERA_FRAME):
-            guard let buf = UnsafeMutableRawPointer(bitPattern: UInt(req.arg0)), req.arg1 > 0 else { return RY_BR_ERR_BADREQ }
+            guard let buf = UnsafeMutableRawPointer(bitPattern: UInt(req.arg0)), req.arg1 > 0 else { return Int32(RY_BR_ERR_BADREQ) }
             frameLock.lock()
             let frame = latestFrame
             frameLock.unlock()
@@ -105,14 +105,14 @@ final class RyHostBridge {
                 if let base = src.baseAddress { memcpy(buf, base, n) }
             }
             resp.pointee.value = UInt64(n)
-            return RY_BR_OK
+            return Int32(RY_BR_OK)
 
         case UInt32(RY_BR_CAMERA_STOP):
             stopCamera()
-            return RY_BR_OK
+            return Int32(RY_BR_OK)
 
         case UInt32(RY_BR_AUDIO_OPEN), UInt32(RY_BR_VIDEO_PLAY):
-            guard let cstr = UnsafePointer<CChar>(bitPattern: UInt(req.arg0)) else { return RY_BR_ERR_BADREQ }
+            guard let cstr = UnsafePointer<CChar>(bitPattern: UInt(req.arg0)) else { return Int32(RY_BR_ERR_BADREQ) }
             let path = String(cString: cstr)
             let url = URL(fileURLWithPath: path)
             do {
@@ -123,21 +123,21 @@ final class RyHostBridge {
                     videoPlayer = AVPlayer(url: url)
                     videoPlayer?.play()
                 }
-                return RY_BR_OK
+                return Int32(RY_BR_OK)
             } catch {
-                return RY_BR_ERR_HOST
+                return Int32(RY_BR_ERR_HOST)
             }
 
         case UInt32(RY_BR_AUDIO_WRITE):
-            return RY_BR_OK   // audio output is driven by AVAudioPlayer above
+            return Int32(RY_BR_OK)   // audio output is driven by AVAudioPlayer above
 
         case UInt32(RY_BR_AUDIO_CLOSE), UInt32(RY_BR_VIDEO_STOP):
             if op == UInt32(RY_BR_AUDIO_CLOSE) { audioPlayer?.stop(); audioPlayer = nil }
             else { videoPlayer?.pause(); videoPlayer = nil }
-            return RY_BR_OK
+            return Int32(RY_BR_OK)
 
         default:
-            return RY_BR_ERR_BADREQ
+            return Int32(RY_BR_ERR_BADREQ)
         }
     }
 
@@ -241,7 +241,7 @@ private final class CameraDelegate: NSObject, AVCaptureVideoDataOutputSampleBuff
 private let cBridgeDispatch: @convention(c) (
     UnsafeMutableRawPointer?, UnsafePointer<RyBridgeReq>?, UnsafeMutablePointer<RyBridgeResp>?
 ) -> Int32 = { _, req, resp in
-    guard let r = req, let o = resp else { return RY_BR_ERR_BADREQ }
+    guard let r = req, let o = resp else { return Int32(RY_BR_ERR_BADREQ) }
     return RyHostBridge.shared.dispatch(r.pointee, into: o)
 }
 
