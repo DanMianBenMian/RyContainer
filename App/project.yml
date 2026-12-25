@@ -1,0 +1,45 @@
+name: RyContainer
+options:
+  bundleIdPrefix: com.rybox
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    PRODUCT_NAME: RyContainer
+    SWIFT_VERSION: "5.0"
+    ARCHS: arm64
+    ONLY_ACTIVE_ARCH: YES
+    ENABLE_BITCODE: NO
+    CODE_SIGN_STYLE: Manual
+    CODE_SIGNING_ALLOWED: NO
+    INFOPLIST_FILE: Sources/Info.plist
+    GENERATE_INFOPLIST_FILE: NO
+    TARGETED_DEVICE_FAMILY: "1,2"
+    SWIFT_OBJC_BRIDGING_HEADER: "Sources/iOSoniOS-Bridging-Header.h"
+    ASSETCATALOG_COMPILER_APPICON_NAME: "AppIcon"
+    ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: ""
+    HEADER_SEARCH_PATHS:
+      - "$(SRCROOT)/Sources/C"
+    OTHER_LDFLAGS:
+      - "$(inherited)"
+      - "-lz"
+      - "-lcompression"
+    # Pure interpreter + AOT data only: no JIT, no executable memory.
+    GCC_OPTIMIZATION_LEVEL: s
+
+targets:
+  RyContainer:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+        excludes:
+          - "Info.plist"
+          - "RyContainer.entitlements"
+      - path: Assets.xcassets
+        buildPhase: resources
+    entitlements:
+      path: Sources/RyContainer.entitlements
+    dependencies: []

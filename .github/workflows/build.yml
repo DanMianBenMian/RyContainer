@@ -1,0 +1,77 @@
+name: rycontainer-build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+concurrency:
+  group: rycontainer-${{ github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install xcodegen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: App
+        run: xcodegen generate
+
+      - name: Build (unsigned, ad-hoc re-sign after staging)
+        working-directory: App
+        run: |
+          set -eo pipefail
+          xcodebuild -project RyContainer.xcodeproj \
+            -scheme RyContainer \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$PWD/build" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee "$PWD/build.log"
+          test "${PIPESTATUS[0]}" -eq 0
+
+      - name: Stage firmware assets
+        working-directory: App
+        run: |
+          set -eo pipefail
+          APP="$PWD/build/Build/Products/Release-iphoneos/RyContainer.app"
+          test -d "$APP" || { echo "app bundle missing"; exit 1; }
+          mkdir -p "$APP/Assets"
+          for f in bootkc dtree ramdisk.dmg trustcache nvram.bin; do
+            if [ -f "../assets/prepared/$f" ]; then
+              cp "../assets/prepared/$f" "$APP/Assets/$f"
+              echo "staged $f"
+            else
+              echo "WARN: $f not present"
+            fi
+          done
+
+      - name: Ad-hoc sign and package IPA
+        working-directory: App
+        run: |
+          set -eo pipefail
+          APP="$PWD/build/Build/Products/Release-iphoneos/RyContainer.app"
+          ENT="$PWD/Sources/RyContainer.entitlements"
+          codesign --force --sign - --timestamp=none --entitlements "$ENT" "$APP"
+          codesign -d --entitlements - "$APP" || true
+          rm -rf Payload
+          mkdir -p Payload
+          cp -r "$APP" Payload/RyContainer.app
+          zip -qry RyContainer.ipa Payload
+          ls -lh RyContainer.ipa
+
+      - name: Upload IPA + build log
+        uses: actions/upload-artifact@v4
+        with:
+          name: RyContainer.ipa
+          path: |
+            App/RyContainer.ipa
+            App/build.log
