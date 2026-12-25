@@ -71,19 +71,21 @@ final class RyHostBridge {
 
         case UInt32(RY_BR_SOCKET_SEND):
             guard let buf = UnsafeRawPointer(bitPattern: UInt(req.arg0)), req.arg1 > 0 else { return Int32(RY_BR_ERR_BADREQ) }
-            let fd = socketFor(req.handle)
-            guard fd >= 0 else { return Int32(RY_BR_ERR_HOST) }
+            guard let fd = socketFor(req.handle), fd >= 0 else {
+                return Int32(RY_BR_ERR_HOST)
+            }
             let n = send(fd, buf, Int(req.arg1), 0)
             resp.pointee.value = n >= 0 ? UInt64(n) : 0
-            return n >= 0 ? RY_BR_OK : RY_BR_ERR_HOST
+            return n >= 0 ? Int32(RY_BR_OK) : Int32(RY_BR_ERR_HOST)
 
         case UInt32(RY_BR_SOCKET_RECV):
             guard let buf = UnsafeMutableRawPointer(bitPattern: UInt(req.arg0)), req.arg1 > 0 else { return Int32(RY_BR_ERR_BADREQ) }
-            let fd = socketFor(req.handle)
-            guard fd >= 0 else { return Int32(RY_BR_ERR_HOST) }
+            guard let fd = socketFor(req.handle), fd >= 0 else {
+                return Int32(RY_BR_ERR_HOST)
+            }
             let n = recv(fd, buf, Int(req.arg1), 0)
             resp.pointee.value = n > 0 ? UInt64(n) : 0
-            return n >= 0 ? RY_BR_OK : RY_BR_ERR_HOST
+            return n >= 0 ? Int32(RY_BR_OK) : Int32(RY_BR_ERR_HOST)
 
         case UInt32(RY_BR_SOCKET_CLOSE):
             lock.lock()
@@ -93,7 +95,7 @@ final class RyHostBridge {
             return Int32(RY_BR_OK)
 
         case UInt32(RY_BR_CAMERA_START):
-            return startCamera() ? RY_BR_OK : RY_BR_ERR_HOST
+            return startCamera() ? Int32(RY_BR_OK) : Int32(RY_BR_ERR_HOST)
 
         case UInt32(RY_BR_CAMERA_FRAME):
             guard let buf = UnsafeMutableRawPointer(bitPattern: UInt(req.arg0)), req.arg1 > 0 else { return Int32(RY_BR_ERR_BADREQ) }

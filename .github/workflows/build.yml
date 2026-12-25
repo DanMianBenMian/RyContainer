@@ -6,7 +6,7 @@ on:
     branches: [main]
 
 concurrency:
-  group: rycontainer-${{ github.run_id }}
+  group: rycontainer-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
