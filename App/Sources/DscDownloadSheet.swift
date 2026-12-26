@@ -57,7 +57,7 @@ struct DscDownloadSheet: View {
 
                 Section("DSC 子缓存（4.9 GiB）") {
                     if sub.downloading {
-                        ProgressView(value: sub.itemSize > 0 ? Double(sub.received) / Double(sub.itemSize) : 0)
+                        ProgressView(value: sub.fileProgress)
                         HStack {
                             Text(sub.progressText)
                             Spacer()

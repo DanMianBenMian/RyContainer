@@ -147,7 +147,7 @@ struct SettingView: View {
                     }
                     if sub.downloading {
                         VStack(alignment: .leading, spacing: 4) {
-                            ProgressView(value: sub.itemSize > 0 ? Double(sub.received) / Double(sub.itemSize) : 0)
+                            ProgressView(value: sub.fileProgress)
                             HStack {
                                 Text(sub.progressText)
                                 Spacer()

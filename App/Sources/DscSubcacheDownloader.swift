@@ -47,7 +47,13 @@ final class DscSubcacheManager: NSObject, ObservableObject, URLSessionDataDelega
     @Published private(set) var overallReceived: Int64 = 0
     @Published private(set) var overallTotal: Int64 = 0
     @Published private(set) var currentName = ""
+    @Published private(set) var itemSize: Int64 = 0
     @Published var errorText: String?
+
+    var fileProgress: Double {
+        guard itemSize > 0 else { return 0 }
+        return min(1.0, Double(received) / Double(itemSize))
+    }
 
     private var session: URLSession!
     private var task: URLSessionDataTask?
@@ -55,7 +61,6 @@ final class DscSubcacheManager: NSObject, ObservableObject, URLSessionDataDelega
     private var hasher = SHA256()
     private var partURL: URL?
     private var destURL: URL?
-    private var itemSize: Int64 = 0
     private var itemExpectedSha = ""
     private var fileOffset: Int64 = 0
     private var onComplete: ((Error?) -> Void)?
