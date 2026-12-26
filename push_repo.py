@@ -128,13 +128,13 @@ def main():
     new_tree = api(f'/repos/{REPO}/git/trees', 'POST',
                    {'base_tree': base_tree, 'tree': tree})
     commit = api(f'/repos/{REPO}/git/commits', 'POST', {
-        'message': 'feat: Setting tab + LAN developer console; fix arm64e chained fixups\n\n'
-                   '- add Setting tab after File: toggle LAN debug server on TCP 8089\n'
-                   '- built-in HTML dashboard + JSON API: kernel start/stop, raw logs, app launch,\n'
-                   '  runtime boot gate, engine source workspace upload/edit\n'
-                   '- fix DYLD_CHAINED_PTR_ARM64E/USERLAND/USERLAND24 bit layout (auth=63,bind=62,next=11)\n'
-                   '- strip PAC bits from EL0 branch targets; runtime-tunable boot gate\n'
-                   '- local regression 39/39 PASS (incl. arm64e fixups fixture)\n',
+        'message': 'fix: LAN developer console Swift concurrency + Network API\n\n'
+                   '- hop NWListener connection handler to MainActor for serve()\n'
+                   '- use sockaddr_in rebound copy for inet_ntop\n'
+                   '- replace NWConnection.end() with cancel()\n'
+                   '- fix URL query items dictionary construction\n'
+                   '- Setting tab + LAN debug console on TCP 8089\n'
+                   '- arm64e chained fixups + EL0 PAC strip; local regression 39/39 PASS\n',
         'tree': new_tree['sha'],
         'parents': [base_sha],
     })

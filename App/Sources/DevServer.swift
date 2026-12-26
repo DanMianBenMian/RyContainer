@@ -26,7 +26,7 @@ final class DevServer: ObservableObject {
     }
 
     init() {
-        enabled = UserDefaults.standard.bool(forKey: enabledKey)
+        enabled = UserDefaults.standard.bool(forKey: Self.enabledKey)
         try? fm.createDirectory(at: engineDir, withIntermediateDirectories: true)
         if enabled { start() }
     }
@@ -49,7 +49,7 @@ final class DevServer: ObservableObject {
             }
             l.newConnectionHandler = { [weak self] conn in
                 conn.start(queue: .global(qos: .userInitiated))
-                self?.serve(conn)
+                Task { @MainActor in self?.serve(conn) }
             }
             l.start(queue: .global(qos: .userInitiated))
             listener = l
@@ -102,16 +102,14 @@ final class DevServer: ObservableObject {
             if (flags & IFF_UP) != 0, let addr = cur.pointee.ifa_addr,
                addr.pointee.sa_family == AF_INET {
                 let name = String(cString: cur.pointee.ifa_name)
-                var sin = addr.pointee
-                withUnsafePointer(to: &sin) { p in
-                    p.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { s in
-                        var host = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
-                        inet_ntop(AF_INET, &s.pointee.sin_addr, &host, socklen_t(host.count))
-                        let ip = String(cString: host)
-                        if name == "en0" { fallback = ip }
-                        else if fallback == nil { fallback = ip }
-                    }
+                let ip: String = addr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { s in
+                    var sinAddr = s.pointee.sin_addr
+                    var host = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+                    inet_ntop(AF_INET, &sinAddr, &host, socklen_t(host.count))
+                    return String(cString: host)
                 }
+                if name == "en0" { fallback = ip }
+                else if fallback == nil { fallback = ip }
             }
             ptr = cur.pointee.ifa_next
         }
@@ -121,40 +119,41 @@ final class DevServer: ObservableObject {
     // MARK: - HTTP
 
     private func serve(_ conn: NWConnection) {
-        let queue = DispatchQueue.global(qos: .userInitiated)
         var buffer = Data()
         func pump() {
             conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
-                guard let self else { conn.cancel(); return }
-                if let data { buffer.append(data) }
-                if let headerEnd = buffer.range(of: Data("\r\n\r\n".utf8)) {
-                    let head = String(decoding: buffer[..<headerEnd.lowerBound], as: UTF8.self)
-                    let bodyStart = headerEnd.upperBound
-                    var contentLength = 0
-                    for line in head.split(separator: "\r\n") {
-                        if line.lowercased().hasPrefix("content-length:") {
-                            contentLength = Int(line.split(separator: ":", maxSplits: 1).last?
-                                .trimmingCharacters(in: .whitespaces) ?? "") ?? 0
+                Task { @MainActor in
+                    guard let self else { conn.cancel(); return }
+                    if let data { buffer.append(data) }
+                    if let headerEnd = buffer.range(of: Data("\r\n\r\n".utf8)) {
+                        let head = String(decoding: buffer[..<headerEnd.lowerBound], as: UTF8.self)
+                        let bodyStart = headerEnd.upperBound
+                        var contentLength = 0
+                        for line in head.split(separator: "\r\n") {
+                            if line.lowercased().hasPrefix("content-length:") {
+                                contentLength = Int(line.split(separator: ":", maxSplits: 1).last?
+                                    .trimmingCharacters(in: .whitespaces) ?? "") ?? 0
+                            }
+                        }
+                        if buffer.count >= bodyStart + contentLength {
+                            let body = Data(buffer[bodyStart..<(bodyStart + contentLength)])
+                            let response = self.route(head: head, body: body)
+                            let payload = self.httpResponse(response)
+                            conn.send(content: payload, completion: .contentProcessed { _ in conn.cancel() })
+                            return
                         }
                     }
-                    if buffer.count >= bodyStart + contentLength {
-                        let body = Data(buffer[bodyStart..<(bodyStart + contentLength)])
-                        let response = self.route(head: head, body: body)
-                        let payload = self.httpResponse(response)
-                        conn.send(content: payload, completion: .contentProcessed { _ in conn.end() })
+                    if isComplete || error != nil {
+                        if !buffer.isEmpty {
+                            let response = self.route(head: String(decoding: buffer, as: UTF8.self), body: Data())
+                            conn.send(content: self.httpResponse(response), completion: .contentProcessed { _ in conn.cancel() })
+                        } else {
+                            conn.cancel()
+                        }
                         return
                     }
+                    pump()
                 }
-                if isComplete || error != nil {
-                    if !buffer.isEmpty {
-                        let response = self.route(head: String(decoding: buffer, as: UTF8.self), body: Data())
-                        conn.send(content: self.httpResponse(response), completion: .contentProcessed { _ in conn.end() })
-                    } else {
-                        conn.cancel()
-                    }
-                    return
-                }
-                pump()
             }
         }
         pump()
@@ -195,9 +194,10 @@ final class DevServer: ObservableObject {
         let rawPath = parts.count > 1 ? String(parts[1]) : "/"
         let url = URLComponents(string: rawPath)
         let path = url?.path ?? "/"
-        let query = Dictionary(uniqueKeysWithValues: (url?.queryItems ?? []).compactMap {
-            $0.value.map { ($0.name, $0) }
-        })
+        var query: [String: String] = [:]
+        for item in url?.queryItems ?? [] {
+            if let value = item.value { query[item.name] = value }
+        }
         let jsonBody = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] ?? [:]
 
         RyLog.log("devserver", "\(method) \(rawPath)")
