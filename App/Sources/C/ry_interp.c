@@ -126,6 +126,9 @@ int ry_interp_step(RyInterp *in) {
     uint64_t pc = cpu->pc;
     cpu->pc = pc + 4;
     in->insns++;
+    in->trace_pc[in->trace_head] = pc;
+    in->trace_insn[in->trace_head] = insn;
+    in->trace_head = (in->trace_head + 1u) & 31u;
 
     /* ===== HINT / NOP / barriers in the hint space ===== */
     if ((insn & 0xfffff01f) == 0xd503201f) {

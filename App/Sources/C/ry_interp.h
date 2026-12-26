@@ -89,6 +89,11 @@ typedef struct RyInterp {
     volatile int stop_requested;
     /* Strip arm64e PAC signature bits from EL0 branch targets (no PAC keys). */
     int pac_strip;
+
+    /* Last 32 executed (pc, insn) pairs for failure diagnostics. */
+    uint64_t trace_pc[32];
+    uint32_t trace_insn[32];
+    uint32_t trace_head;
 } RyInterp;
 #define RY_PC_SAMPLE_EVERY 131072u
 #define RY_PROGRESS_EVERY  65536u

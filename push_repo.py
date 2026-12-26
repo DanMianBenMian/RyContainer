@@ -128,13 +128,12 @@ def main():
     new_tree = api(f'/repos/{REPO}/git/trees', 'POST',
                    {'base_tree': base_tree, 'tree': tree})
     commit = api(f'/repos/{REPO}/git/commits', 'POST', {
-        'message': 'fix: LAN developer console Swift concurrency + Network API\n\n'
-                   '- hop NWListener connection handler to MainActor for serve()\n'
-                   '- use sockaddr_in rebound copy for inet_ntop\n'
-                   '- replace NWConnection.end() with cancel()\n'
-                   '- fix URL query items dictionary construction\n'
-                   '- Setting tab + LAN debug console on TCP 8089\n'
-                   '- arm64e chained fixups + EL0 PAC strip; local regression 39/39 PASS\n',
+        'message': 'fix: write authenticated arm64e chained rebases to guest RAM\n\n'
+                   '- apply_app_fixups skipped all auth pointers as binds, leaving raw\n'
+                   '  chained fixup words in EL0 memory (WeChat pc=0x8010000000001eaf)\n'
+                   '- only is_bind is unresolved now; plain + auth rebases are written\n'
+                   '- add 32-entry executed instruction trace ring + Swift raw trace log\n'
+                   '- local regression 42/42 PASS (auth rebase RAM assertion)\n',
         'tree': new_tree['sha'],
         'parents': [base_sha],
     })

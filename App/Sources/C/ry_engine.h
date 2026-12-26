@@ -70,6 +70,8 @@ int ry_engine_boot_ready(void);
  * developer server so the threshold can be changed without rebuilding. */
 void ry_engine_set_boot_gate(uint64_t insns);
 uint64_t ry_engine_get_boot_gate(void);
+/* Returns the most recent executed (pc, insn) pairs, oldest first. */
+uint32_t ry_engine_last_trace(uint64_t *pcs, uint32_t *insns, uint32_t cap);
 /* Progress callback may return non-zero to stop the guest. max_insns == 0
  * passed to boot/run means unlimited execution until exit or stop. */
 void ry_engine_set_progress(int (*cb)(uint64_t insns, uint64_t max_insns,

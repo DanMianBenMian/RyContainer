@@ -175,6 +175,18 @@ enum RyEngineHost {
         let diagText = diag.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
         let detail = String(cString: ry_engine_detail(&status))
         RyLog.log("app", "run rc=\(rc) diag=\(diagText) status=\(detail)")
+        if rc != 0 {
+            var tpc = [UInt64](repeating: 0, count: 16)
+            var tins = [UInt32](repeating: 0, count: 16)
+            let n = ry_engine_last_trace(&tpc, &tins, 16)
+            if n > 0 {
+                var line = "last insns (\(n)): "
+                for i in 0..<Int(n) {
+                    line += String(format: "0x%llx:0x%08x ", tpc[i], tins[i])
+                }
+                RyLog.log("app", line)
+            }
+        }
         return WorkerResult(rc: rc, label: detail, diag: diagText)
     }
 }

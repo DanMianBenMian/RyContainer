@@ -644,6 +644,19 @@ int ry_engine_run_ipa(const uint8_t *ipa, uint64_t len, uint64_t max_insns,
     return run;
 }
 
+uint32_t ry_engine_last_trace(uint64_t *pcs, uint32_t *insns, uint32_t cap) {
+    if (!g_interp || !pcs || !insns || !cap) return 0;
+    if (cap > 32) cap = 32;
+    uint32_t n = g_interp->trace_head < cap ? g_interp->trace_head : cap;
+    uint32_t first = (g_interp->trace_head - n) & 31u;
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t slot = (first + i) & 31u;
+        pcs[i] = g_interp->trace_pc[slot];
+        insns[i] = g_interp->trace_insn[slot];
+    }
+    return n;
+}
+
 void ry_engine_last_fault(uint64_t *va, uint64_t *pa, int *perm) {
     if (!g_interp) { if (va) *va = 0; if (pa) *pa = 0; if (perm) *perm = 0; return; }
     if (va) *va = g_interp->fault_va;

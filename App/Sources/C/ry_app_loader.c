@@ -225,8 +225,9 @@ static const SegmentCommand64 *seg_for_fileoff(const SegmentCommand64 *segs, int
  *     auth  rebase: target:32 | diversity:16 | addrDiv:1 | key:2 | next:11 | bind:0 | auth:1
  *     bind / auth bind: ordinal:16(24) | ... | next:11 | bind:1 | auth:0/1
  *
- * Bind / authenticated pointers are left zero and counted so the caller can
- * report exactly how many dyld symbols remain unresolved. */
+ * Only bind pointers (plain or authenticated) are left untouched and counted
+ * so the caller can report how many dyld symbols remain unresolved.  Both
+ * plain and authenticated rebases MUST be written back to guest RAM. */
 static void apply_app_fixups(const uint8_t *data, uint64_t len,
                              const SegmentCommand64 *segs, int seg_count,
                              uint64_t fixoff, uint64_t fixsize,
@@ -295,9 +296,11 @@ static void apply_app_fixups(const uint8_t *data, uint64_t len,
                     }
                 }
                 info->chained_pointers++;
-                if (is_bind || is_auth) {
+                if (is_bind) {
+                    /* Unresolved dyld symbol: leave the on-disk fixup word. */
                     info->chained_binds++;
                 } else {
+                    /* Both plain rebase and auth rebase are local pointers. */
                     uint64_t va = owner ? (owner->vmaddr + (fo - owner->fileoff) + slide)
                                         : (load_base + fo);
                     /* Guest EL0 addresses are identity-mapped into flat RAM

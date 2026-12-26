@@ -266,8 +266,25 @@ int main(void) {
         puts_(" ptrs="); dec((long long)ai.chained_pointers);
         puts_(" binds="); dec((long long)ai.chained_binds); putc_('\n');
         check(arc == 0 && ai.chained_format == 9, "arm64e fixups format 9");
-        check(ai.chained_pointers == 3 && ai.chained_binds == 2,
+        check(ai.chained_pointers == 3 && ai.chained_binds == 1,
               "arm64e plain/auth rebase + bind decoded");
+        RyAppLoad aload; char ldiag[512], lexec[128];
+        memset(ldiag, 0, sizeof(ldiag)); memset(lexec, 0, sizeof(lexec));
+        int lrc = ry_app_load_ipa(g_ipa, a64_len, g_ram, 1536ull * 1024 * 1024,
+                                  0x20000000ull, &aload, lexec, sizeof(lexec),
+                                  ldiag, sizeof(ldiag));
+        check(lrc == 0 && aload.fixups == 3, "arm64e fixups load rc=0");
+        if (lrc == 0) {
+            uint64_t s0 = *(uint64_t *)(g_ram + 0x20004000);
+            uint64_t s1 = *(uint64_t *)(g_ram + 0x20004008);
+            uint64_t s2 = *(uint64_t *)(g_ram + 0x20004010);
+            puts_("arm64e ram slot0="); hex64(s0);
+            puts_(" slot1="); hex64(s1);
+            puts_(" slot2="); hex64(s2); putc_('\n');
+            check(s0 == 0x20000800ull, "arm64e plain rebase written to guest RAM");
+            check(s1 == 0x20001000ull, "arm64e auth rebase written to guest RAM");
+            check(s2 == 0x4000000000000001ull, "arm64e bind left unresolved");
+        }
     }
 
     /* Sileo.ipa: many bundled images, must still pick the real AppIcon. */
