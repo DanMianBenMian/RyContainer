@@ -2,4 +2,8 @@ LIBRARY kernel32.dll
 EXPORTS
 GetStdHandle
 WriteFile
+CreateFileA
+GetFileSize
+ReadFile
+CloseHandle
 ExitProcess

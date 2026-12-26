@@ -1,0 +1,186 @@
+/* Local regression harness for IPA ZIP reader, Mach-O loader and EL0 runner.
+ * Freestanding Windows exe built with build_local.sh app_harness. */
+#include <stdint.h>
+#include <stddef.h>
+#include <stdarg.h>
+
+void *memcpy(void *d, const void *s, size_t n) { uint8_t *a = d; const uint8_t *b = s; for (size_t i = 0; i < n; i++) a[i] = b[i]; return d; }
+void *memset(void *d, int c, size_t n) { uint8_t *p = d; for (size_t i = 0; i < n; i++) p[i] = (uint8_t)c; return d; }
+int memcmp(const void *a, const void *b, size_t n) { const uint8_t *x = a, *y = b; for (size_t i = 0; i < n; i++) if (x[i] != y[i]) return (int)x[i] - (int)y[i]; return 0; }
+int strcmp(const char *a, const char *b) { while (*a && *a == *b) { a++; b++; } return (int)(unsigned char)*a - (unsigned char)*b; }
+int strncmp(const char *a, const char *b, size_t n) { for (size_t i = 0; i < n; i++) { if (a[i] != b[i]) return (int)(unsigned char)a[i] - (unsigned char)b[i]; if (!a[i]) return 0; } return 0; }
+size_t strlen(const char *s) { size_t n = 0; while (s[n]) n++; return n; }
+char *strncpy(char *d, const char *s, size_t n) { size_t i = 0; for (; i < n && s[i]; i++) d[i] = s[i]; for (; i < n; i++) d[i] = 0; return d; }
+char *strstr(const char *h, const char *n) { if (!*n) return (char *)h; for (; *h; h++) { const char *a = h, *b = n; while (*a && *b && *a == *b) { a++; b++; } if (!*b) return (char *)h; } return 0; }
+char *strchr(const char *s, int c) { for (; *s; s++) if (*s == (char)c) return (char *)s; return 0; }
+static uint8_t g_heap[48 * 1024 * 1024];
+static size_t ho = 0;
+static uint8_t g_ram[1536 * 1024 * 1024];
+void *calloc(size_t n, size_t s) {
+    size_t t = n * s;
+    if (t >= (1ull << 30)) return g_ram;   /* engine guest RAM (static, zeroed) */
+    void *p = g_heap + ho; ho = (ho + t + 15) & ~15;
+    if (ho > sizeof(g_heap)) return 0;
+    memset(p, 0, t); return p;
+}
+void *malloc(size_t n) { return calloc(n, 1); }
+void free(void *p) { (void)p; }
+double ldexp(double x, int n) { double r = 1; if (n > 0) for (int i = 0; i < n; i++) r *= 2; else for (int i = 0; i < n; i++) r *= 0.5; return x * r; }
+int _fltused = 0; int isnan(double x) { return x != x; }
+void __chkstk(void) {}
+
+typedef void *HANDLE;
+extern HANDLE GetStdHandle(int);
+extern int WriteFile(HANDLE, const void *, unsigned long, unsigned long *, void *);
+extern HANDLE CreateFileA(const char *, unsigned long, unsigned long, void *, unsigned long, unsigned long, HANDLE);
+extern unsigned long GetFileSize(HANDLE, unsigned long *);
+extern int ReadFile(HANDLE, void *, unsigned long, unsigned long *, void *);
+extern int CloseHandle(HANDLE);
+#define GENERIC_READ 0x80000000u
+#define OPEN_EXISTING 3u
+
+static HANDLE g_out;
+static void puts_(const char *s) { unsigned long n = 0; WriteFile(g_out, s, (unsigned long)strlen(s), &n, 0); }
+static void putc_(char c) { unsigned long n = 0; WriteFile(g_out, &c, 1, &n, 0); }
+static void hex64(uint64_t v) { const char *H = "0123456789abcdef"; char b[19]; b[0] = '0'; b[1] = 'x'; for (int i = 0; i < 16; i++) b[2 + i] = H[(v >> (60 - 4 * i)) & 0xf]; b[18] = 0; puts_(b); }
+static void dec(long long v) { char b[24]; int i = 24; b[--i] = 0; unsigned long long u = (unsigned long long)v; if (!u) b[--i] = '0'; while (u) { b[--i] = '0' + u % 10; u /= 10; } puts_(b + i); }
+
+static int vfmt(char *dst, size_t cap, const char *fmt, va_list ap) {
+    size_t o = 0;
+    for (const char *p = fmt; *p && o + 1 < cap; p++) {
+        if (*p != '%') { dst[o++] = *p; continue; }
+        p++;
+        int ll = 0;
+        if (*p == 'l') { ll = 1; p++; if (*p == 'l') { ll = 2; p++; } }
+        if (*p == 's') { const char *s = va_arg(ap, const char *); while (*s && o + 1 < cap) dst[o++] = *s++; }
+        else if (*p == 'd' || *p == 'i') { long long v = ll ? va_arg(ap, long long) : va_arg(ap, int); char t[32]; int k = 0; unsigned long long u = v < 0 ? (unsigned long long)(-v) : (unsigned long long)v; if (v < 0) dst[o++] = '-'; if (!u) t[k++] = '0'; while (u) { t[k++] = '0' + u % 10; u /= 10; } while (k && o + 1 < cap) dst[o++] = t[--k]; }
+        else if (*p == 'u' || *p == 'x' || *p == 'X') {
+            unsigned long long v = ll ? va_arg(ap, unsigned long long) : va_arg(ap, unsigned int);
+            const char *H = *p == 'u' ? "0123456789" : "0123456789abcdef";
+            unsigned base = *p == 'u' ? 10 : 16;
+            char t[32]; int k = 0; if (!v) t[k++] = '0'; while (v) { t[k++] = H[v % base]; v /= base; }
+            while (k && o + 1 < cap) dst[o++] = t[--k];
+        } else if (*p) dst[o++] = *p;
+    }
+    dst[o] = 0;
+    return (int)o;
+}
+int snprintf(char *s, size_t n, const char *f, ...) { va_list a; va_start(a, f); int r = vfmt(s, n, f, a); va_end(a); return r; }
+int vsnprintf(char *s, size_t n, const char *f, va_list a) { return vfmt(s, n, f, a); }
+
+#include "../App/Sources/C/ry_engine.h"
+#include "../App/Sources/C/ry_app_loader.h"
+#include "../App/Sources/C/ry_zip.h"
+#include "../App/Sources/C/ry_interp.h"
+#include "../App/Sources/C/ry_framebuffer.h"
+
+static uint8_t g_ipa[64 * 1024 * 1024];
+static uint8_t g_outbuf[65536];
+
+static uint64_t load_file(const char *path, uint8_t *dst, uint64_t cap) {
+    HANDLE h = CreateFileA(path, GENERIC_READ, 0, 0, OPEN_EXISTING, 0, 0);
+    if (!h) return 0;
+    unsigned long hi = 0, sz = GetFileSize(h, &hi);
+    uint64_t len = ((uint64_t)hi << 32) | sz;
+    if (len > cap) { CloseHandle(h); return 0; }
+    unsigned long got = 0;
+    if (!ReadFile(h, dst, (unsigned long)len, &got, 0)) got = 0;
+    CloseHandle(h);
+    return got;
+}
+
+static char g_written[512];
+static size_t g_written_len;
+static int g_progress_calls;
+static void progress_cb(uint64_t insns, uint64_t max_insns, uint64_t pc, void *ctx) {
+    (void)insns; (void)max_insns; (void)pc; (void)ctx;
+    g_progress_calls++;
+}
+static int64_t host_write(void *ctx, const char *text, uint64_t len) {
+    (void)ctx;
+    if (len > sizeof(g_written) - g_written_len - 1) len = sizeof(g_written) - g_written_len - 1;
+    memcpy(g_written + g_written_len, text, (size_t)len);
+    g_written_len += (size_t)len;
+    g_written[g_written_len] = 0;
+    return (int64_t)len;
+}
+
+static int failures;
+static void check(int ok, const char *name) {
+    puts_(ok ? "PASS " : "FAIL "); puts_(name); putc_('\n');
+    if (!ok) failures++;
+}
+
+int main(void) {
+    g_out = GetStdHandle(-11);
+    puts_("=== RyContainer IPA loader regression ===\n");
+
+    uint64_t ipa_len = load_file("mini_test.ipa", g_ipa, sizeof(g_ipa));
+    check(ipa_len > 0, "load mini_test.ipa");
+    if (!ipa_len) return 1;
+
+    RyZip *z = ry_zip_open(g_ipa, ipa_len);
+    check(z != NULL, "zip open");
+    check(ry_zip_count(z) == 2, "zip entry count == 2");
+    int pl = ry_zip_find(z, "Payload/", "Info.plist");
+    int ex = ry_zip_find(z, "Payload/", "Mini");
+    check(pl >= 0 && ex >= 0, "zip find Info.plist + Mini");
+    uint64_t dlen = 0;
+    check(ry_zip_read(z, (uint32_t)ex, g_outbuf, sizeof(g_outbuf), &dlen) == 0, "raw inflate Mini");
+    check(dlen == 32828, "inflated size == 32828");
+    check(memcmp(g_outbuf, "\xcf\xfa\xed\xfe", 4) == 0, "inflated Mach-O magic");
+
+    RyAppInfo info;
+    char exec[128], diag[512];
+    memset(exec, 0, sizeof(exec)); memset(diag, 0, sizeof(diag));
+    check(ry_app_inspect_ipa(g_ipa, ipa_len, &info, exec, sizeof(exec), diag, sizeof(diag)) == 0,
+          "inspect ipa");
+    check(strcmp(exec, "Mini") == 0, "CFBundleExecutable from Info.plist == Mini");
+    check(info.valid && info.filetype == 2 && info.cpu_type == 0x0100000c, "arm64 MH_EXECUTE");
+    check(info.dylib_count == 1 && strstr(info.dylibs[0], "libSystem") != NULL, "dylib list parsed");
+    check(info.has_chained_fixups && info.chained_format == 4, "chained fixups format 4");
+
+    RyEngineStatus st;
+    int irc = ry_engine_init(1536ull * 1024 * 1024, RY_BACKEND_INTERP, &st);
+    check(irc == 0, "engine init");
+    RyAppHostIO io; memset(&io, 0, sizeof(io));
+    io.write = host_write;
+    ry_engine_set_host_io(&io);
+    ry_engine_set_progress(progress_cb, 0);
+    ry_engine_set_uart(0);
+    int rc = ry_engine_run_ipa(g_ipa, ipa_len, 1000000, &st, diag, sizeof(diag));
+    check(rc == 0, "run mini IPA to normal exit");
+    puts_("diag: "); puts_(diag); putc_('\n');
+    puts_("status: "); puts_(st.detail); putc_('\n');
+    puts_("output: "); puts_(g_written); putc_('\n');
+    check(strcmp(g_written, "HELLO\n") == 0, "SVC_WRITE output == HELLO");
+    check(g_progress_calls > 0, "progress callback fired");
+    uint64_t fixed = 0;
+    memcpy(&fixed, g_ram + 0x20004000, 8);
+    puts_("fixed@0x20004000="); hex64(fixed); putc_('\n');
+    check(fixed == 0x20000800ull, "chained fixup rebase applied");
+    const uint8_t *fb = ry_engine_fb_pixels();
+    check(fb && !ry_engine_fb_is_test(), "framebuffer painted by app");
+    check(fb && fb[0] == 0xff && fb[1] == 0x44 && fb[2] == 0x33 && fb[3] == 0x22,
+          "framebuffer color == 0x223344ff");
+
+    RyEngineLive live;
+    ry_engine_live(&live);
+    check(live.stage == RY_STAGE_APP && live.insns > 0, "live telemetry");
+
+    /* Real-world IPA parse check (42+ MB ZIP with code signature, assets, etc.) */
+    uint64_t real_len = load_file("../../RyBox.ipa", g_ipa, sizeof(g_ipa));
+    puts_("real IPA bytes="); dec((long long)real_len); putc_('\n');
+    if (real_len > 0) {
+        RyAppInfo ri; char rdiag[512];
+        int rrc = ry_app_inspect_ipa(g_ipa, real_len, &ri, exec, sizeof(exec), rdiag, sizeof(rdiag));
+        puts_("real inspect rc="); dec(rrc); puts_(" exec="); puts_(exec);
+        puts_(" cryptid="); dec(ri.encrypted); puts_(" dylibs="); dec(ri.dylib_count);
+        puts_(" fixups="); dec((long long)ri.chained_pointers); puts_(" diag="); puts_(rdiag); putc_('\n');
+        check(rrc == 0, "real RyBox.ipa inspect");
+    }
+
+    ry_engine_shutdown();
+    puts_("=== RESULT failures="); dec(failures); putc_('\n');
+    return failures ? 1 : 0;
+}

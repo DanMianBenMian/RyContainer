@@ -1,0 +1,75 @@
+#ifndef RY_APP_LOADER_H
+#define RY_APP_LOADER_H
+
+#include <stdint.h>
+#include <stddef.h>
+
+/* Minimal host ABI for EL0 guest apps. Darwin uses x16 for the syscall number
+ * and svc #0x80; we own the 0x5259xxxx range so host calls cannot collide with
+ * ordinary Mach syscalls. */
+#define RY_APP_SVC_EXIT       1u        /* x0 = status */
+#define RY_APP_SVC_WRITE      0x52595901u /* x0=fd, x1=buf, x2=len */
+#define RY_APP_SVC_FB         0x52595902u /* x0=x, y=1, x2=color(RGBA), x3=w?, x4=h? -> fill framebuffer */
+#define RY_APP_SVC_VFS_READ   0x52595903u /* x0=pathptr, x1=pathlen, x2=buf, x3=cap */
+#define RY_APP_SVC_VFS_WRITE  0x52595904u /* x0=pathptr, x1=pathlen, x2=buf, x3=len */
+#define RY_APP_SVC_BRIDGE     0x52595905u /* x0=op, x1=argptr, x2=arglen */
+
+#define RY_APP_MAX_DYLIBS 64
+
+typedef struct {
+    int valid;
+    int is_fat;
+    int cpu_type;              /* 0x0100000c = CPU_TYPE_ARM64 */
+    int cpu_subtype;
+    int filetype;              /* 2 = MH_EXECUTE */
+    int encrypted;             /* LC_ENCRYPTION_INFO_64 cryptid != 0 */
+    int segments;
+    int dylib_count;
+    char dylibs[RY_APP_MAX_DYLIBS][192];
+    int has_chained_fixups;
+    int chained_format;
+    uint32_t chained_pointers;
+    uint32_t chained_binds;
+    uint32_t chained_unsupported;
+    uint64_t text_vmaddr;
+    uint64_t text_size;
+    uint64_t data_size;
+    uint64_t entryoff;
+    uint64_t macho_size;
+} RyAppInfo;
+
+typedef struct {
+    uint64_t load_base;
+    uint64_t entry;
+    uint64_t stack_top;
+    uint64_t text_size;
+    uint64_t data_size;
+    int segments;
+    int fixups;
+    int unsupported_fixups;
+} RyAppLoad;
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Extracts Payload/<name>.app/<CFBundleExecutable> from an IPA and inspects the
+ * arm64 Mach-O slice without executing it. */
+int ry_app_inspect_ipa(const uint8_t *ipa, uint64_t len,
+                       RyAppInfo *out, char *exec_name, size_t exec_cap,
+                       char *diag, size_t diag_cap);
+
+/* Loads an arm64 MH_EXECUTE image into `ram` at `load_base` (EL0 address space),
+ * applies chained fixups and prepares a minimal stack. */
+int ry_app_load(const uint8_t *macho, uint64_t len, uint8_t *ram, uint64_t ram_size,
+                uint64_t load_base, RyAppLoad *out, char *diag, size_t diag_cap);
+
+/* Convenience: extracts the executable from the IPA and calls ry_app_load. */
+int ry_app_load_ipa(const uint8_t *ipa, uint64_t len, uint8_t *ram, uint64_t ram_size,
+                    uint64_t load_base, RyAppLoad *out, char *exec_name, size_t exec_cap,
+                    char *diag, size_t diag_cap);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

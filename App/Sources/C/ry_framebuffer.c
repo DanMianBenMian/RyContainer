@@ -75,9 +75,12 @@ void ry_fb_draw_test_pattern(void) {
     g_is_test = 1;
 }
 
-void ry_fb_clear(void) {
+void ry_fb_clear(void) { ry_fb_fill(0u); }
+
+void ry_fb_fill(uint32_t rgba) {
     if (!g_fb) return;
-    memset(g_fb, 0, RY_FB_SIZE);
+    uint32_t *p = (uint32_t *)g_fb;
+    for (uint32_t i = 0; i < RY_FB_SIZE / 4; i++) p[i] = rgba;
     g_is_test = 0;
 }
 

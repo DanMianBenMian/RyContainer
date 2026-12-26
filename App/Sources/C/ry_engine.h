@@ -50,6 +50,38 @@ int ry_engine_backend(void);
  * Set before ry_engine_run_at; pass NULL to discard. */
 void ry_engine_set_uart(void (*sink)(char));
 
+/* Live execution telemetry. Safe to poll from a UI timer on another thread. */
+enum {
+    RY_STAGE_IDLE   = 0,
+    RY_STAGE_KERNEL = 1,
+    RY_STAGE_APP    = 2,
+};
+typedef struct {
+    uint64_t insns;
+    uint64_t max_insns;
+    uint64_t pc;
+    uint64_t stage;
+} RyEngineLive;
+void ry_engine_live(RyEngineLive *out);
+void ry_engine_set_progress(void (*cb)(uint64_t insns, uint64_t max_insns,
+                                       uint64_t pc, void *ctx), void *ctx);
+
+/* Host services exposed to EL0 apps through the minimal SVC ABI. */
+typedef struct {
+    int64_t (*write)(void *ctx, const char *text, uint64_t len);
+    int64_t (*vfs_read)(void *ctx, const char *path, uint64_t path_len,
+                        void *buf, uint64_t cap);
+    int64_t (*vfs_write)(void *ctx, const char *path, uint64_t path_len,
+                         const void *buf, uint64_t len);
+    void *ctx;
+} RyAppHostIO;
+void ry_engine_set_host_io(const RyAppHostIO *io);
+
+/* Loads the arm64 MH_EXECUTE inside an IPA and runs it in EL0 on the
+ * interpreter. Returns 0 on normal app exit, negative on load/runtime error. */
+int ry_engine_run_ipa(const uint8_t *ipa, uint64_t len, uint64_t max_insns,
+                      RyEngineStatus *out, char *diag, size_t diag_cap);
+
 /* Loads a kernelcache into guest RAM and starts executing it. Returns 0 if the
  * kernel began running, negative if the image could not be loaded. The stop
  * reason and the first fault are reported through `out`. */

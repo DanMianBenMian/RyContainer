@@ -128,10 +128,12 @@ def main():
     new_tree = api(f'/repos/{REPO}/git/trees', 'POST',
                    {'base_tree': base_tree, 'tree': tree})
     commit = api(f'/repos/{REPO}/git/commits', 'POST', {
-        'message': 'feat: RyContainer initial line\n\n'
-                   'Pure-interpreter ARM64 kernel engine (AMXIDR_EL1 fixed, local\n'
-                   'regression reaches 50M insns), GuestData VFS + persistence,\n'
-                   'host bridge (network/camera/audio/video), and native App/File UI.',
+        'message': 'feat: real IPA execution, GitHub kernel fetch, live insn telemetry\n\n'
+                   '- bootkc hosted on GitHub Release kernel-27b2 with first-launch prompt\n'
+                   '- live executed instruction count / PC / MIPS in native UI\n'
+                   '- self-contained ZIP reader + arm64 MH_EXECUTE EL0 loader + chained fixups\n'
+                   '- minimal EL0 host ABI (write/fb/VFS/exit) bound to GuestData\n'
+                   '- local Windows harness 22/22 PASS incl. real RyBox.ipa inspection',
         'tree': new_tree['sha'],
         'parents': [base_sha],
     })
@@ -139,12 +141,9 @@ def main():
         {'sha': commit['sha'], 'force': True})
     print(f'pushed commit {commit["sha"][:12]}')
 
-    try:
-        api(f'/repos/{REPO}/actions/workflows/build.yml/dispatches', 'POST',
-            {'ref': BRANCH})
-        print('workflow dispatched')
-    except urllib.error.HTTPError as e:
-        print(f'dispatch failed (push should still trigger): {e.code}', file=sys.stderr)
+    # The push itself triggers build.yml; dispatching again would create a
+    # second run in the same concurrency group and cancel the first one.
+    print('push triggers build.yml automatically')
 
 
 if __name__ == '__main__':

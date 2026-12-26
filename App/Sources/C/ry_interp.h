@@ -32,7 +32,18 @@ typedef struct {
     uint32_t el;
 } RyCpu;
 
-typedef struct {
+/* Called periodically from the interpreter loop so the host UI can show live
+ * executed instruction counts without polling a lock. */
+typedef void (*ry_interp_progress_fn)(uint64_t insns, uint64_t max_insns,
+                                      uint64_t pc, void *ctx);
+
+struct RyInterp;
+
+/* Optional host handler for EL0/EL1 SVC. Return 0 to continue after the SVC,
+ * or any RY_ERR_* code to stop. NULL keeps the default SVC trap behavior. */
+typedef int (*ry_interp_svc_fn)(struct RyInterp *in, uint32_t imm, void *ctx);
+
+typedef struct RyInterp {
     RyCpu cpu;
     uint8_t *mem;
     uint64_t mem_size;
@@ -62,8 +73,18 @@ typedef struct {
     uint32_t pc_sample_insn[64];   /* instruction word at each sampled PC */
     uint32_t pc_sample_count;
     uint32_t pc_sample_every;
+
+    /* Live progress reporting (preserved across ry_interp_reset). */
+    ry_interp_progress_fn progress;
+    void *progress_ctx;
+    uint64_t progress_every;
+
+    /* Optional SVC handler and context (preserved across reset). */
+    ry_interp_svc_fn svc_handler;
+    void *svc_ctx;
 } RyInterp;
 #define RY_PC_SAMPLE_EVERY 131072u
+#define RY_PROGRESS_EVERY  65536u
 
 /* One translation descriptor walk. */
 typedef struct {

@@ -20,6 +20,7 @@
 
 #include "ry_engine.h"
 #include "ry_interp.h"
+#include "ry_app_loader.h"
 #include "ry_macho.h"
 #include "ry_framebuffer.h"
 #include "ry_dart.h"
@@ -33,6 +34,12 @@
 #endif
 
 static void (*g_uart_sink)(char);
+static RyAppHostIO g_host_io;
+static void (*g_progress_cb)(uint64_t, uint64_t, uint64_t, void *);
+static void *g_progress_ctx;
+/* Aligned 64-bit stores/loads are atomic on arm64 and x86_64; these are display
+ * counters only, so a torn sample is harmless. */
+static volatile uint64_t g_live_insns, g_live_max, g_live_pc, g_live_stage;
 static uint64_t g_kernel_entry;
 static uint64_t g_kernel_len;
 static int g_kernel_segs;
@@ -56,6 +63,27 @@ static void set_detail(RyEngineStatus *s, const char *fmt, ...) {
     va_start(ap, fmt);
     vsnprintf(s->detail, sizeof(s->detail), fmt, ap);
     va_end(ap);
+}
+
+static void engine_progress(uint64_t insns, uint64_t max_insns, uint64_t pc, void *ctx) {
+    g_live_insns = insns;
+    g_live_max = max_insns;
+    g_live_pc = pc;
+    if (g_progress_cb) g_progress_cb(insns, max_insns, pc, g_progress_ctx);
+}
+
+void ry_engine_live(RyEngineLive *out) {
+    if (!out) return;
+    out->insns = g_live_insns;
+    out->max_insns = g_live_max;
+    out->pc = g_live_pc;
+    out->stage = g_live_stage;
+}
+
+void ry_engine_set_progress(void (*cb)(uint64_t insns, uint64_t max_insns,
+                                       uint64_t pc, void *ctx), void *ctx) {
+    g_progress_cb = cb;
+    g_progress_ctx = ctx;
 }
 
 /* ---------------- init ---------------- */
@@ -136,6 +164,9 @@ int ry_engine_init(uint64_t ram_bytes, int backend, RyEngineStatus *out) {
     g_interp->mem = g_ram;
     g_interp->mem_size = ram_bytes;
     g_interp->uart_byte = g_uart_sink;
+    g_interp->progress = engine_progress;
+    g_interp->progress_ctx = NULL;
+    g_interp->progress_every = RY_PROGRESS_EVERY;
     if (out) out->stage = 2;
 
     g_backend = RY_BACKEND_INTERP;
@@ -258,8 +289,16 @@ int ry_engine_run_at(uint64_t pc, uint64_t max_insns, RyEngineStatus *out) {
     }
 #endif
 
+    g_live_stage = RY_STAGE_KERNEL;
+    g_live_max = max_insns;
+    g_live_insns = 0;
+    g_live_pc = pc;
     ry_interp_reset(g_interp, pc);
+    g_interp->svc_handler = NULL;
+    g_interp->svc_ctx = NULL;
     int rc = ry_interp_run(g_interp, 0, max_insns);
+    g_live_insns = g_interp->insns;
+    g_live_pc = g_interp->cpu.pc;
     if (out) {
         out->ok = (rc == RY_OK);
         out->ram_bytes = g_ram_bytes;
@@ -289,6 +328,10 @@ void ry_engine_shutdown(void) {
     g_ready = 0;
     g_backend = RY_BACKEND_NONE;
     g_ram_bytes = 0;
+    g_live_stage = RY_STAGE_IDLE;
+    g_live_insns = 0;
+    g_live_max = 0;
+    g_live_pc = 0;
 }
 
 int ry_engine_backend(void) { return g_backend; }
@@ -330,11 +373,19 @@ int ry_engine_boot_kernel(const void *data, uint64_t len, uint64_t max_insns,
     }
 
     /* Start the CPU at the entry point with a zeroed x0 (boot args pointer). */
+    g_live_stage = RY_STAGE_KERNEL;
+    g_live_max = max_insns;
+    g_live_insns = 0;
+    g_live_pc = entry;
     ry_interp_reset(g_interp, entry);
     g_interp->cpu.el = 1;
     g_interp->uart_byte = g_uart_sink;
+    g_interp->svc_handler = NULL;
+    g_interp->svc_ctx = NULL;
     g_interp->pc_sample_every = RY_PC_SAMPLE_EVERY;   /* boot diagnostics */
     int run = ry_interp_run(g_interp, 0, max_insns);
+    g_live_insns = g_interp->insns;
+    g_live_pc = g_interp->cpu.pc;
 
     /* Summarise PC diversity: distinct sample PCs / total samples. Low ratio
      * means the guest is spinning in a tight loop, high means it is making
@@ -400,6 +451,146 @@ int ry_engine_boot_kernel(const void *data, uint64_t len, uint64_t max_insns,
 void ry_engine_set_uart(void (*sink)(char)) {
     g_uart_sink = sink;
     if (g_interp) g_interp->uart_byte = sink;
+}
+
+void ry_engine_set_host_io(const RyAppHostIO *io) {
+    if (io) g_host_io = *io;
+    else memset(&g_host_io, 0, sizeof(g_host_io));
+}
+
+/* Minimal EL0 host ABI: x16 holds the call number, x0..x4 hold arguments,
+ * x0 receives the return value. Unknown calls trap with svc_imm/svc_pc set so
+ * the caller gets an exact PC for the missing syscall. */
+static int app_svc_handler(RyInterp *in, uint32_t imm, void *ctx) {
+    (void)imm; (void)ctx;
+    RyCpu *c = &in->cpu;
+    uint64_t call = c->x[16];
+    if (call == RY_APP_SVC_EXIT) {
+        in->halted = 1;
+        return RY_ERR_HALT;
+    }
+    if (call == RY_APP_SVC_WRITE) {
+        uint64_t ptr = c->x[1], len = c->x[2];
+        if (len > 4096) len = 4096;
+        if (ptr + len <= in->mem_size) {
+            const char *s = (const char *)(in->mem + ptr);
+            if (g_host_io.write) c->x[0] = (uint64_t)g_host_io.write(g_host_io.ctx, s, len);
+            else {
+                for (uint64_t i = 0; i < len; i++)
+                    if (g_uart_sink) g_uart_sink(s[i]);
+                c->x[0] = len;
+            }
+        } else c->x[0] = (uint64_t)-1;
+        return 0;
+    }
+    if (call == RY_APP_SVC_FB) {
+        ry_fb_fill((uint32_t)c->x[2]);
+        c->x[0] = 0;
+        return 0;
+    }
+    if (call == RY_APP_SVC_VFS_READ || call == RY_APP_SVC_VFS_WRITE) {
+        uint64_t pp = c->x[0], pl = c->x[1], bp = c->x[2], bl = c->x[3];
+        if (pl > 256 || bl > (1ull << 20) || pp + pl > in->mem_size || bp + bl > in->mem_size) {
+            c->x[0] = (uint64_t)-1;
+            return 0;
+        }
+        if (call == RY_APP_SVC_VFS_READ)
+            c->x[0] = g_host_io.vfs_read
+                ? (uint64_t)g_host_io.vfs_read(g_host_io.ctx, (const char *)(in->mem + pp), pl,
+                                              in->mem + bp, bl)
+                : (uint64_t)-1;
+        else
+            c->x[0] = g_host_io.vfs_write
+                ? (uint64_t)g_host_io.vfs_write(g_host_io.ctx, (const char *)(in->mem + pp), pl,
+                                               in->mem + bp, bl)
+                : (uint64_t)-1;
+        return 0;
+    }
+    return RY_ERR_SVC;
+}
+
+int ry_engine_run_ipa(const uint8_t *ipa, uint64_t len, uint64_t max_insns,
+                      RyEngineStatus *out, char *diag, size_t diag_cap) {
+    if (out) memset(out, 0, sizeof(*out));
+    if (diag && diag_cap) diag[0] = 0;
+    if (!g_ready || !g_interp) {
+        if (out) set_detail(out, "引擎未初始化");
+        return -1;
+    }
+
+    uint64_t load_base = 0x20000000ull;   /* 512 MiB, clear of kernel at 4 MiB */
+    RyAppLoad app;
+    char exec[128];
+    memset(exec, 0, sizeof(exec));
+    int rc = ry_app_load_ipa(ipa, len, g_ram, g_ram_bytes, load_base, &app,
+                             exec, sizeof(exec), diag, diag_cap);
+    if (rc != 0) {
+        if (out) set_detail(out, "IPA 加载失败 rc=%d %s", rc, diag ? diag : "");
+        return rc;
+    }
+    /* Append executable name to the diagnostic line when space permits. */
+    if (diag && diag_cap) {
+        size_t n = strlen(diag);
+        if (n + 16 + strlen(exec) < diag_cap) {
+            snprintf(diag + n, diag_cap - n, " exec=%s", exec);
+        }
+    }
+
+    ry_interp_reset(g_interp, app.entry);
+    g_interp->cpu.el = 0;                /* EL0 user app */
+    g_interp->cpu.currentel = 0;
+    g_interp->cpu.sp = app.stack_top;
+    g_interp->cpu.x[0] = 1;              /* argc */
+    g_interp->cpu.x[1] = app.stack_top + 8;   /* argv */
+    g_interp->cpu.x[2] = app.stack_top + 24;  /* envp */
+    g_interp->cpu.x[3] = 0;
+    g_interp->uart_byte = g_uart_sink;
+    g_interp->svc_handler = app_svc_handler;
+    g_interp->svc_ctx = NULL;
+    g_interp->pc_sample_every = RY_PC_SAMPLE_EVERY;
+
+    g_live_stage = RY_STAGE_APP;
+    g_live_max = max_insns;
+    g_live_insns = 0;
+    g_live_pc = app.entry;
+
+    int run = ry_interp_run(g_interp, 0, max_insns);
+    g_live_insns = g_interp->insns;
+    g_live_pc = g_interp->cpu.pc;
+
+    if (run == RY_ERR_HALT && g_interp->halted) {
+        if (out) {
+            out->ok = 1;
+            set_detail(out, "App %s 正常退出 status=%llu，已执行 %llu 条",
+                       exec, (unsigned long long)g_interp->cpu.x[0],
+                       (unsigned long long)g_interp->insns);
+        }
+        return 0;
+    }
+    if (out) {
+        out->ok = 0;
+        out->ram_bytes = g_ram_bytes;
+        out->backend = g_backend;
+    }
+    if (run == RY_ERR_UNSUPPORTED)
+        set_detail(out, "App %s 执行 %llu 条后遇到未实现指令 0x%08x @ 0x%llx",
+                   exec, (unsigned long long)g_interp->insns,
+                   g_interp->unsupported_insn, (unsigned long long)g_interp->unsupported_pc);
+    else if (run == RY_ERR_SVC)
+        set_detail(out, "App %s 执行 %llu 条后触发未实现的 SVC 0x%x @ 0x%llx (x16=0x%llx)",
+                   exec, (unsigned long long)g_interp->insns,
+                   g_interp->svc_imm, (unsigned long long)g_interp->svc_pc,
+                   (unsigned long long)g_interp->cpu.x[16]);
+    else if (run == RY_ERR_MEM)
+        set_detail(out, "App %s 执行 %llu 条后访存越界 va=0x%llx pa=0x%llx",
+                   exec, (unsigned long long)g_interp->insns,
+                   (unsigned long long)g_interp->fault_va,
+                   (unsigned long long)g_interp->fault_pa);
+    else
+        set_detail(out, "App %s 执行 %llu 条后退出 rc=%d pc=0x%llx",
+                   exec, (unsigned long long)g_interp->insns, run,
+                   (unsigned long long)g_interp->cpu.pc);
+    return run;
 }
 
 void ry_engine_last_fault(uint64_t *va, uint64_t *pa, int *perm) {

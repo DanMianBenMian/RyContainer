@@ -18,7 +18,12 @@ if [ ! -f kc_embed.obj ]; then
   "$CLANG" --target=x86_64-pc-windows-msvc -c kc_embed.S -o kc_embed.obj
 fi
 
-MODS="ry_interp ry_interp_mem ry_interp_simd ry_mmu ry_framebuffer ry_dart ry_devices ry_macho"
+HARNESS="${RY_HARNESS:-kc_full}"
+if [ "$HARNESS" = "app_harness" ]; then
+  MODS="ry_interp ry_interp_mem ry_interp_simd ry_mmu ry_framebuffer ry_dart ry_devices ry_macho ry_zip ry_app_loader ry_engine"
+else
+  MODS="ry_interp ry_interp_mem ry_interp_simd ry_mmu ry_framebuffer ry_dart ry_devices ry_macho"
+fi
 EXTRA=""
 for extra in "$@"; do
   case "$extra" in
@@ -37,10 +42,11 @@ done
 # shellcheck disable=SC2086
 "$CLANG" --target=x86_64-pc-windows-msvc -nostdlib -fno-stack-protector \
   -Wno-implicit-function-declaration -I "$STUB" $EXTRA \
-  -c kc_full.c -o kc_full.obj
+  -c "$HARNESS.c" -o "$HARNESS.obj"
 
-OBJS="kc_full.obj kc_embed.obj kernel32.lib"
+OBJS="$HARNESS.obj kernel32.lib"
+if [ "$HARNESS" = "kc_full" ]; then OBJS="$OBJS kc_embed.obj"; fi
 for f in $MODS; do OBJS="$OBJS $f.obj"; done
 # shellcheck disable=SC2086
-"$LLD" -NODEFAULTLIB -ENTRY:main -SUBSYSTEM:console -OUT:kc_full.exe $OBJS
-echo "BUILT $TOOLS/kc_full.exe"
+"$LLD" -NODEFAULTLIB -ENTRY:main -SUBSYSTEM:console -OUT:"$HARNESS.exe" $OBJS
+echo "BUILT $TOOLS/$HARNESS.exe"

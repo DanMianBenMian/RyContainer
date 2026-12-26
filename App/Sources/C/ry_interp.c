@@ -228,6 +228,11 @@ int ry_interp_step(RyInterp *in) {
             in->svc_pc = pc;
             cpu->elr_el1 = pc + 4;
             cpu->esr_el1 = ((uint64_t)0x15 << 26) | ((uint64_t)(opc == 1 ? 0x15 : 0x16) << 26);
+            if (in->svc_handler) {
+                int hrc = in->svc_handler(in, imm16, in->svc_ctx);
+                if (hrc == 0) { cpu->pc = pc + 4; return RY_OK; }
+                return hrc;
+            }
             return RY_ERR_SVC;
         }
         return RY_ERR_HALT;      /* BRK / HLT */
@@ -606,8 +611,13 @@ int ry_interp_step(RyInterp *in) {
 
 int ry_interp_run(RyInterp *in, uint64_t stop_pc, uint64_t max_insns) {
     uint32_t every = in->pc_sample_every ? in->pc_sample_every : RY_PC_SAMPLE_EVERY;
+    uint64_t pevery = in->progress_every ? in->progress_every : RY_PROGRESS_EVERY;
+    uint64_t next_progress = pevery;
     while (in->insns < max_insns) {
-        if (stop_pc != 0 && in->cpu.pc == stop_pc) return RY_OK;
+        if (stop_pc != 0 && in->cpu.pc == stop_pc) {
+            if (in->progress) in->progress(in->insns, max_insns, in->cpu.pc, in->progress_ctx);
+            return RY_OK;
+        }
         /* Periodic PC sample, before stepping. */
         if (in->pc_sample_count < 64 && (in->insns % every) == 0) {
             uint32_t w = 0;
@@ -617,9 +627,17 @@ int ry_interp_run(RyInterp *in, uint64_t stop_pc, uint64_t max_insns) {
             in->pc_sample_insn[in->pc_sample_count] = w;
             in->pc_sample_count++;
         }
+        if (in->progress && in->insns >= next_progress) {
+            next_progress = in->insns + pevery;
+            in->progress(in->insns, max_insns, in->cpu.pc, in->progress_ctx);
+        }
         int rc = ry_interp_step(in);
-        if (rc != RY_OK) return rc;
+        if (rc != RY_OK) {
+            if (in->progress) in->progress(in->insns, max_insns, in->cpu.pc, in->progress_ctx);
+            return rc;
+        }
     }
+    if (in->progress) in->progress(in->insns, max_insns, in->cpu.pc, in->progress_ctx);
     return RY_ERR_LIMIT;
 }
 

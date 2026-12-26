@@ -5,4 +5,6 @@
 #include "C/ry_ipsw.h"
 #include "C/ry_vfs.h"
 #include "C/ry_bridge.h"
+#include "C/ry_app_loader.h"
+#include "C/ry_zip.h"
 #endif

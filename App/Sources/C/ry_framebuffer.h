@@ -34,6 +34,7 @@ const uint8_t *ry_fb_pixels(void);
 /* Paint helpers. */
 void ry_fb_draw_test_pattern(void);   /* recognisable startup image */
 void ry_fb_clear(void);               /* solid black */
+void ry_fb_fill(uint32_t rgba);       /* solid RGBA8888 color */
 int  ry_fb_is_test_pattern(void);     /* 1 while no guest/driver wrote pixels */
 
 /* MMU framebuffer window: guest physical range reserved for the display.

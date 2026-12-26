@@ -19,6 +19,12 @@ struct AppMenuView: View {
                 .foregroundColor(statusIsError ? Theme.danger : Theme.ok)
                 .padding(.vertical, 4)
             }
+            if !engine.lastAppDiag.isEmpty {
+                Text(engine.lastAppDiag)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundColor(Theme.textMuted)
+                    .padding(.vertical, 2)
+            }
 
             Section {
                 HStack(spacing: 8) {
@@ -126,10 +132,15 @@ struct AppMenuView: View {
 
     private func launch(_ app: InstalledApp) {
         selectedAppID = app.id
-        statusIsError = false
-        statusMessage = "已选择 \(app.name)，正在启动内核…"
         RyLog.log("host", "launch \(app.id) from \(app.ipaName)")
-        if !engine.running { engine.start() }
+        if KernelAssetManager.shared.requestIfNeeded() {
+            statusIsError = true
+            statusMessage = "内核未就绪，请先下载或提取 bootkc"
+            return
+        }
+        statusIsError = false
+        statusMessage = "正在加载并运行 \(app.name)…"
+        if !engine.running { engine.startApp(app) }
     }
 
     private func formatBytes(_ n: Int64) -> String {
