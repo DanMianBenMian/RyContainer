@@ -128,13 +128,12 @@ def main():
     new_tree = api(f'/repos/{REPO}/git/trees', 'POST',
                    {'base_tree': base_tree, 'tree': tree})
     commit = api(f'/repos/{REPO}/git/commits', 'POST', {
-        'message': 'ui: opaque desktop, ergonomic Home key, boot gate; RyConsole DocPicker\n\n'
-                   '- DocPicker restored to RyConsole proven [.item] + asCopy:true (custom UTI\n'
-                   '  made .ipa non-selectable), multi-select + extension validation in caller\n'
-                   '- opaque normal desktop wallpaper, no top bar, no translucent overlay\n'
-                   '- right-edge white bar with 72x160 hit area, tap expands 96x96 button,\n'
-                   '  tap empty desktop collapses, long press ring+X stops kernel\n'
-                   '- ry_engine_boot_ready(): enter desktop only after kernel boot settles\n',
+        'message': 'fix: asCopy:true actually used (single-select RyConsole DocPicker), boot gate\n\n'
+                   '- AppMenuView called DocPicker.present(asCopy:false, multi:true), overriding\n'
+                   '  the RyConsole default asCopy:true; now byte-identical DocPicker + no-arg call\n'
+                   '- remove multi-select as requested; validate .ipa extension in caller\n'
+                   '- ry_engine_boot_ready requires 50M insns + settled PC (kernel spins early)\n'
+                   '- show "内核启动中…" while booting; remove IPSW text from status message\n',
         'tree': new_tree['sha'],
         'parents': [base_sha],
     })

@@ -235,9 +235,13 @@ final class RyContainerEngine: ObservableObject {
         currentPC = live.pc
         liveStage = live.stage
         // Enter the native desktop only after kernel boot has settled.
-        if running && !desktopActive && live.stage == 1 && ry_engine_boot_ready() != 0 {
-            desktopActive = true
-            RyLog.log("desktop", "kernel boot settled at insns=\(live.insns), entering desktop")
+        if running && !desktopActive && live.stage == 1 {
+            if ry_engine_boot_ready() != 0 {
+                desktopActive = true
+                RyLog.log("desktop", "kernel boot settled at insns=\(live.insns), entering desktop")
+            } else if stageText != "内核启动中…" {
+                stageText = "内核启动中…"
+            }
         }
     }
 

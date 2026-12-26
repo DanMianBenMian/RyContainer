@@ -1,14 +1,19 @@
 import UIKit
 import UniformTypeIdentifiers
 
-/// UIKit document picker — copied from RyConsole's proven implementation
-/// (ContainerApp/Sources/Core/Apps/DocPicker.swift) with multi-select added.
+/// UIKit document picker, presented DIRECTLY from the app's top view controller.
 ///
-/// Critical lesson from RyConsole/ImportView.swift:
-///   SwiftUI `.fileImporter` never delivers selections on iPadOS 27 beta, AND
-///   a custom `UTType(filenameExtension: "ipa")` filter makes .ipa files
-///   NON-SELECTABLE in the Files app. Use `[.item]` with `asCopy: true`, then
-///   validate the extension and zip magic ourselves after selection.
+/// Why not SwiftUI's `.fileImporter`: on this iPad (iPadOS 27 beta) the SwiftUI
+/// modifier opens the picker but never delivers the selection — both the .ipa
+/// picker and the .p12/.mobileprovision pickers silently failed across two
+/// builds. The UIKit path is the battle-tested one.
+///
+/// Two modes matter here:
+///  * `asCopy: true`  — the system hands us a LOCAL COPY inside our container
+///    (no security scoping needed). Used for small files: p12, mobileprovision,
+///    IPA.
+///  * `asCopy: false` — a security-scoped URL to the ORIGINAL file. Mandatory
+///    for firmware: a 10 GB IPSW must not be duplicated into our container.
 enum DocPicker {
 
     enum PickerError: LocalizedError {
@@ -28,9 +33,10 @@ enum DocPicker {
     fileprivate static var retainedDelegate: PickerDelegate?
 
     /// Present the picker. `completion` runs on the main thread.
+    /// - Parameter asCopy: true = import a copy (small files); false = open the
+    ///   original in place (large files, e.g. firmware).
     static func present(asCopy: Bool = true,
-                        allowsMultipleSelection: Bool = true,
-                        completion: @escaping (Result<[URL], Error>) -> Void) {
+                        completion: @escaping (Result<URL, Error>) -> Void) {
         DispatchQueue.main.async {
             guard let host = topViewController() else {
                 completion(.failure(PickerError.noHost))
@@ -38,12 +44,11 @@ enum DocPicker {
             }
             let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item],
                                                         asCopy: asCopy)
-            picker.allowsMultipleSelection = allowsMultipleSelection
+            picker.allowsMultipleSelection = false
             picker.shouldShowFileExtensions = true
             let delegate = PickerDelegate(asCopy: asCopy, completion: completion)
             retainedDelegate = delegate           // keep alive across presentation
             picker.delegate = delegate
-            RyLog.log("picker", "present asCopy=\(asCopy) multi=\(allowsMultipleSelection) types=.item")
             host.present(picker, animated: true)
         }
     }
@@ -76,51 +81,42 @@ enum DocPicker {
     }
 }
 
-/// UIDocumentPickerViewController delegate that forwards picked URLs.
+/// UIDocumentPickerViewController delegate that forwards the picked URL.
 private final class PickerDelegate: NSObject, UIDocumentPickerDelegate {
-    let completion: (Result<[URL], Error>) -> Void
+    let completion: (Result<URL, Error>) -> Void
     let asCopy: Bool
 
-    init(asCopy: Bool, completion: @escaping (Result<[URL], Error>) -> Void) {
+    init(asCopy: Bool, completion: @escaping (Result<URL, Error>) -> Void) {
         self.asCopy = asCopy
         self.completion = completion
     }
 
-    // New (iOS 11+) API — handles both single and multiple selection.
+    // New (iOS 11+) API.
     func documentPicker(_ controller: UIDocumentPickerViewController,
                         didPickDocumentsAt urls: [URL]) {
-        RyLog.log("picker", "didPickDocumentsAt count=\(urls.count)")
-        var picked: [URL] = []
-        for url in urls {
-            if deliver(url) { picked.append(url) }
-        }
-        if picked.isEmpty {
-            completion(.failure(DocPicker.PickerError.unreadable("所选文件")))
-        } else {
-            completion(.success(picked))
-        }
+        if let url = urls.first { deliver(url) }
         DocPicker.retainedDelegate = nil
     }
 
     // Legacy API — implemented as well: some betas call this one instead.
     func documentPicker(_ controller: UIDocumentPickerViewController,
                         didPickDocumentAt url: URL) {
-        RyLog.log("picker", "didPickDocumentAt \(url.lastPathComponent)")
-        if deliver(url) {
-            completion(.success([url]))
-        } else {
-            completion(.failure(DocPicker.PickerError.unreadable(url.lastPathComponent)))
-        }
+        deliver(url)
         DocPicker.retainedDelegate = nil
     }
 
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-        RyLog.log("picker", "cancelled")
         DocPicker.retainedDelegate = nil
     }
 
-    private func deliver(_ url: URL) -> Bool {
+    private func deliver(_ url: URL) {
+        // Opening in place: grant ourselves access to the security-scoped URL.
+        // Imported copies are already inside our container and need nothing.
         if !asCopy { _ = url.startAccessingSecurityScopedResource() }
-        return FileManager.default.isReadableFile(atPath: url.path)
+        guard FileManager.default.isReadableFile(atPath: url.path) else {
+            completion(.failure(DocPicker.PickerError.unreadable(url.lastPathComponent)))
+            return
+        }
+        completion(.success(url))
     }
 }

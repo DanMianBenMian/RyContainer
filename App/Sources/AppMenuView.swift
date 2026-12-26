@@ -29,34 +29,22 @@ struct AppMenuView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
-                        DocPicker.present(asCopy: false, allowsMultipleSelection: true) { result in
+                        DocPicker.present { result in
                             switch result {
-                            case .success(let urls):
-                                var ok = 0
-                                var firstErr: String?
-                                for url in urls {
-                                    guard url.pathExtension.lowercased() == "ipa" else {
-                                        if firstErr == nil {
-                                            firstErr = "\(url.lastPathComponent)：不是 .ipa 文件"
-                                        }
-                                        continue
-                                    }
-                                    switch data.importIPA(from: url) {
-                                    case .success:
-                                        ok += 1
-                                    case .failure(let err):
-                                        if firstErr == nil {
-                                            firstErr = "\(url.lastPathComponent)：\(err.localizedDescription)"
-                                        }
-                                    }
+                            case .success(let url):
+                                RyLog.log("picker", "picked \(url.lastPathComponent)")
+                                guard url.pathExtension.lowercased() == "ipa" else {
+                                    statusIsError = true
+                                    statusMessage = "请选择 .ipa 文件（当前：\(url.lastPathComponent)）"
+                                    return
                                 }
-                                statusIsError = (ok == 0)
-                                if let firstErr {
-                                    statusMessage = ok > 0
-                                        ? "已导入 \(ok) 个，\(urls.count - ok) 个失败：\(firstErr)"
-                                        : "导入失败：\(firstErr)"
-                                } else {
-                                    statusMessage = "已导入 \(ok) 个 IPA"
+                                switch data.importIPA(from: url) {
+                                case .success(let app):
+                                    statusIsError = false
+                                    statusMessage = "已导入 \(app.name) (\(app.id))"
+                                case .failure(let err):
+                                    statusIsError = true
+                                    statusMessage = "导入失败：\(err.localizedDescription)"
                                 }
                             case .failure(let err):
                                 statusIsError = true
@@ -144,7 +132,7 @@ struct AppMenuView: View {
                 Button {
                     if kernel.requestIfNeeded() {
                         statusIsError = true
-                        statusMessage = "请先获取内核（下载或 IPSW 提取）"
+                        statusMessage = "请先下载内核"
                     } else {
                         engine.start()
                     }

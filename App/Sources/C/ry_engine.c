@@ -72,22 +72,22 @@ static int engine_progress(uint64_t insns, uint64_t max_insns, uint64_t pc, void
     g_live_max = max_insns;
     g_live_pc = pc;
 
-    /* Early boot is done once the kernel has executed past initial CPU/MMU
-     * setup and its PC 采样 has settled (yield/idle spin), or after a generous
-     * instruction budget. Host enters the native desktop only after this. */
+    /* The kernel enters a `yield; b .` spin very early (~0.1M insns) while
+     * waiting for interrupts, so PC stability alone is NOT a boot-complete
+     * signal. Gate desktop entry on a real early-boot workload (50M insns)
+     * AND a settled PC. Once GIC/timer IRQs are implemented and the kernel
+     * reaches userspace, this should be replaced by the actual boot marker. */
     if (g_live_stage == RY_STAGE_KERNEL && !g_boot_ready && g_interp) {
         uint32_t n = g_interp->pc_sample_count;
         int settled = 0;
-        if (n >= 8 && insns >= 2000000) {
+        if (n >= 8 && insns >= 50000000) {
             uint64_t last = g_interp->pc_samples[n - 1];
             settled = 1;
             for (uint32_t i = n - 7; i < n; i++) {
                 if (g_interp->pc_samples[i] != last) { settled = 0; break; }
             }
         }
-        if (settled || insns >= 20000000) {
-            g_boot_ready = 1;
-        }
+        if (settled) g_boot_ready = 1;
     }
 
     if (g_stop_requested) return 1;
