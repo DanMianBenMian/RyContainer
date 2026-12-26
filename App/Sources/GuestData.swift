@@ -165,7 +165,7 @@ final class GuestData: ObservableObject {
     }
 
     func iconURL(for app: InstalledApp) -> URL? {
-        guard let iconFile else { return nil }
+        guard let iconFile = app.iconFile else { return nil }
         return appDir(for: app.id).appendingPathComponent(iconFile)
     }
 

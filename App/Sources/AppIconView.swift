@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Renders the real icon extracted from the imported IPA (Icon.png), with a
 /// neutral placeholder only when an IPA has no icon at all.

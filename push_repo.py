@@ -128,7 +128,7 @@ def main():
     new_tree = api(f'/repos/{REPO}/git/trees', 'POST',
                    {'base_tree': base_tree, 'tree': tree})
     commit = api(f'/repos/{REPO}/git/commits', 'POST', {
-        'message': 'fix: real IPA binary plist + fat64 Mach-O, extract real App icons\n\n'
+        'message': 'fix: real IPA binary plist + fat64 Mach-O, extract real App icons (Swift fix)\n\n'
                    '- add minimal bplist00 parser for CFBundleExecutable / CFBundleDisplayName\n'
                    '- fix FAT_MAGIC_64 magic (0xbfbafeca LE) + 64-bit fat_arch slice selection\n'
                    '- raise max executable size to 1 GiB, detailed magic diagnostic\n'
