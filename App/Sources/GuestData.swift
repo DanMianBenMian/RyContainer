@@ -2,7 +2,7 @@ import Foundation
 import Combine
 
 /// An imported IPA registered in GuestData/manifest.json.
-struct InstalledApp: Codable, Identifiable, Equatable {
+struct InstalledApp: Codable, Identifiable, Equatable, Sendable {
     let id: String
     let name: String
     let ipaName: String
@@ -10,7 +10,7 @@ struct InstalledApp: Codable, Identifiable, Equatable {
     let installedAt: Date
 }
 
-struct FileItem: Identifiable, Equatable {
+struct FileItem: Identifiable, Equatable, Sendable {
     let id: String
     let name: String
     let url: URL

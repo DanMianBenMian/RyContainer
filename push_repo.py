@@ -128,14 +128,11 @@ def main():
     new_tree = api(f'/repos/{REPO}/git/trees', 'POST',
                    {'base_tree': base_tree, 'tree': tree})
     commit = api(f'/repos/{REPO}/git/commits', 'POST', {
-        'message': 'ui: native HIG redesign + unlimited execution with cooperative stop\n\n'
-                   '- max_insns=0 is unlimited; ry_engine_request_stop / progress callback stop\n'
-                   '- RY_ERR_STOPPED (-7) reported cleanly; no 8M instruction cap\n'
-                   '- native NavigationStack in App/File tabs; + IPA import always visible\n'
-                   '- unified adaptive semantic palette (no light shell over black canvas)\n'
-                   '- non-blocking dismissible kernel download sheet; inline status card\n'
-                   '- NavigationPath file browser with native back button\n'
-                   '- local Windows harness 25/25 PASS incl. stop test and real RyBox.ipa',
+        'message': 'fix: run interpreter off main actor; harden multi-select DocPicker\n\n'
+                   '- RyEngineHost worker on dedicated OS thread; UI/delegates never blocked\n'
+                   '- DocPicker retains picker+delegate session; exact ObjC selectors; .formSheet\n'
+                   '- multi-select IPA import; logs every presentation/callback to RyLog\n'
+                   '- Info.plist NSDocumentPickerUsageDescription\n',
         'tree': new_tree['sha'],
         'parents': [base_sha],
     })

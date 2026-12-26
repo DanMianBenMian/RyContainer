@@ -54,8 +54,8 @@ struct KernelDownloadSheet: View {
                     .disabled(kernel.downloading)
 
                     Button {
-                        DocPicker.present(asCopy: false) { result in
-                            if case .success(let url) = result {
+                        DocPicker.present(asCopy: false, allowsMultipleSelection: false) { result in
+                            if case .success(let urls) = result, let url = urls.first {
                                 kernel.installFromIPSW(from: url)
                             }
                         }

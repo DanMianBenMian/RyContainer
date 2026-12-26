@@ -29,18 +29,31 @@ struct AppMenuView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
-                        DocPicker.present(asCopy: false) { result in
+                        DocPicker.present(asCopy: false, allowsMultipleSelection: true) { result in
                             switch result {
-                            case .success(let url):
-                                switch data.importIPA(from: url) {
-                                case .success(let app):
-                                    statusIsError = false
-                                    statusMessage = "已导入 \(app.name) (\(app.id))"
-                                case .failure(let err):
-                                    statusIsError = true
-                                    statusMessage = "导入失败：\(err.localizedDescription)"
+                            case .success(let urls):
+                                var ok = 0
+                                var firstErr: String?
+                                for url in urls {
+                                    switch data.importIPA(from: url) {
+                                    case .success:
+                                        ok += 1
+                                    case .failure(let err):
+                                        if firstErr == nil {
+                                            firstErr = "\(url.lastPathComponent)：\(err.localizedDescription)"
+                                        }
+                                    }
+                                }
+                                statusIsError = (ok == 0)
+                                if let firstErr {
+                                    statusMessage = ok > 0
+                                        ? "已导入 \(ok) 个，\(urls.count - ok) 个失败：\(firstErr)"
+                                        : "导入失败：\(firstErr)"
+                                } else {
+                                    statusMessage = "已导入 \(ok) 个 IPA"
                                 }
                             case .failure(let err):
+                                if case DocPicker.PickerError.cancelled = err { return }
                                 statusIsError = true
                                 statusMessage = "选取失败：\(err.localizedDescription)"
                             }

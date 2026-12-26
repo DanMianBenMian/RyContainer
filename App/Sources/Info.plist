@@ -28,6 +28,7 @@
 	</array>
 	<key>LSSupportsOpeningDocumentsInPlace</key><true/>
 	<key>UIFileSharingEnabled</key><true/>
+	<key>NSDocumentPickerUsageDescription</key><string>RyContainer imports IPA apps and IPSW firmware from Files.</string>
 	<key>NSCameraUsageDescription</key><string>RyContainer bridges the iPad camera to apps running inside the container.</string>
 	<key>NSMicrophoneUsageDescription</key><string>RyContainer bridges the iPad microphone to apps running inside the container.</string>
 </dict>
