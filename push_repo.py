@@ -128,12 +128,14 @@ def main():
     new_tree = api(f'/repos/{REPO}/git/trees', 'POST',
                    {'base_tree': base_tree, 'tree': tree})
     commit = api(f'/repos/{REPO}/git/commits', 'POST', {
-        'message': 'fix: Apple dyld chained fixup bit layout (formats 1/2/6)\n\n'
-                   '- bootkc hosted on GitHub Release kernel-27b2 with first-launch prompt\n'
-                   '- live executed instruction count / PC / MIPS in native UI\n'
-                   '- self-contained ZIP reader + arm64 MH_EXECUTE EL0 loader + chained fixups\n'
-                   '- minimal EL0 host ABI (write/fb/VFS/exit) bound to GuestData\n'
-                   '- local Windows harness 22/22 PASS incl. real RyBox.ipa (81 fixups)',
+        'message': 'ui: native HIG redesign + unlimited execution with cooperative stop\n\n'
+                   '- max_insns=0 is unlimited; ry_engine_request_stop / progress callback stop\n'
+                   '- RY_ERR_STOPPED (-7) reported cleanly; no 8M instruction cap\n'
+                   '- native NavigationStack in App/File tabs; + IPA import always visible\n'
+                   '- unified adaptive semantic palette (no light shell over black canvas)\n'
+                   '- non-blocking dismissible kernel download sheet; inline status card\n'
+                   '- NavigationPath file browser with native back button\n'
+                   '- local Windows harness 25/25 PASS incl. stop test and real RyBox.ipa',
         'tree': new_tree['sha'],
         'parents': [base_sha],
     })

@@ -35,8 +35,9 @@
 
 static void (*g_uart_sink)(char);
 static RyAppHostIO g_host_io;
-static void (*g_progress_cb)(uint64_t, uint64_t, uint64_t, void *);
+static int (*g_progress_cb)(uint64_t, uint64_t, uint64_t, void *);
 static void *g_progress_ctx;
+static volatile int g_stop_requested;
 /* Aligned 64-bit stores/loads are atomic on arm64 and x86_64; these are display
  * counters only, so a torn sample is harmless. */
 static volatile uint64_t g_live_insns, g_live_max, g_live_pc, g_live_stage;
@@ -65,11 +66,16 @@ static void set_detail(RyEngineStatus *s, const char *fmt, ...) {
     va_end(ap);
 }
 
-static void engine_progress(uint64_t insns, uint64_t max_insns, uint64_t pc, void *ctx) {
+static int engine_progress(uint64_t insns, uint64_t max_insns, uint64_t pc, void *ctx) {
     g_live_insns = insns;
     g_live_max = max_insns;
     g_live_pc = pc;
-    if (g_progress_cb) g_progress_cb(insns, max_insns, pc, g_progress_ctx);
+    if (g_stop_requested) return 1;
+    if (g_progress_cb && g_progress_cb(insns, max_insns, pc, g_progress_ctx)) {
+        g_stop_requested = 1;
+        return 1;
+    }
+    return 0;
 }
 
 void ry_engine_live(RyEngineLive *out) {
@@ -80,10 +86,15 @@ void ry_engine_live(RyEngineLive *out) {
     out->stage = g_live_stage;
 }
 
-void ry_engine_set_progress(void (*cb)(uint64_t insns, uint64_t max_insns,
-                                       uint64_t pc, void *ctx), void *ctx) {
+void ry_engine_set_progress(int (*cb)(uint64_t insns, uint64_t max_insns,
+                                      uint64_t pc, void *ctx), void *ctx) {
     g_progress_cb = cb;
     g_progress_ctx = ctx;
+}
+
+void ry_engine_request_stop(void) {
+    g_stop_requested = 1;
+    if (g_interp) ry_interp_request_stop(g_interp);
 }
 
 /* ---------------- init ---------------- */
@@ -91,6 +102,7 @@ void ry_engine_set_progress(void (*cb)(uint64_t insns, uint64_t max_insns,
 int ry_engine_init(uint64_t ram_bytes, int backend, RyEngineStatus *out) {
     if (out) memset(out, 0, sizeof(*out));
     if (g_ready) {
+        g_stop_requested = 0;
         if (out) {
             out->ok = 1;
             out->ram_bytes = g_ram_bytes;
@@ -99,6 +111,7 @@ int ry_engine_init(uint64_t ram_bytes, int backend, RyEngineStatus *out) {
         }
         return 0;
     }
+    g_stop_requested = 0;
 
 #if RY_HAVE_JIT
     if (backend == RY_BACKEND_JIT) {
@@ -332,6 +345,7 @@ void ry_engine_shutdown(void) {
     g_live_insns = 0;
     g_live_max = 0;
     g_live_pc = 0;
+    g_stop_requested = 0;
 }
 
 int ry_engine_backend(void) { return g_backend; }
@@ -409,6 +423,10 @@ int ry_engine_boot_kernel(const void *data, uint64_t len, uint64_t max_insns,
                             (unsigned long long)g_interp->fault_va,
                             (unsigned long long)g_interp->fault_pa,
                             g_interp->perm_fault ? "（写只读页）" : "");
+    } else if (run == RY_ERR_STOPPED) {
+        if (out) set_detail(out, "已手动停止 · 执行 %llu 条 pc=0x%llx",
+                            (unsigned long long)g_interp->insns,
+                            (unsigned long long)g_interp->cpu.pc);
     } else if (run == RY_ERR_LIMIT) {
         if (out) {
             /* First 3 sampled PCs, for spin detection. */
@@ -572,7 +590,11 @@ int ry_engine_run_ipa(const uint8_t *ipa, uint64_t len, uint64_t max_insns,
         out->ram_bytes = g_ram_bytes;
         out->backend = g_backend;
     }
-    if (run == RY_ERR_UNSUPPORTED)
+    if (run == RY_ERR_STOPPED)
+        set_detail(out, "App %s 已手动停止 · 执行 %llu 条 pc=0x%llx",
+                   exec, (unsigned long long)g_interp->insns,
+                   (unsigned long long)g_interp->cpu.pc);
+    else if (run == RY_ERR_UNSUPPORTED)
         set_detail(out, "App %s 执行 %llu 条后遇到未实现指令 0x%08x @ 0x%llx",
                    exec, (unsigned long long)g_interp->insns,
                    g_interp->unsupported_insn, (unsigned long long)g_interp->unsupported_pc);

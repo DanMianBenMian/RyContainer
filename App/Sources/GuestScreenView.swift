@@ -14,7 +14,7 @@ struct GuestScreenView: View {
 
     var body: some View {
         ZStack {
-            Theme.VM.canvas.ignoresSafeArea()
+            Theme.guestCanvas.ignoresSafeArea()
             if let image {
                 Image(uiImage: image)
                     .resizable()
@@ -22,20 +22,20 @@ struct GuestScreenView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             if isTest {
-                VStack(spacing: 8) {
+                VStack(spacing: 6) {
                     Image(systemName: "display")
-                        .font(.system(size: 22))
-                        .foregroundColor(Theme.VM.textDim)
+                        .font(.system(size: 24))
                     Text("等待客机画面")
-                        .font(.system(size: 12))
-                        .foregroundColor(Theme.VM.textDim)
+                        .font(.subheadline.weight(.medium))
                     Text("显示测试图案 · 内核启动后自动切换")
-                        .font(.system(size: 10))
-                        .foregroundColor(Theme.VM.textFaint)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
+                .foregroundStyle(.primary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 14)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
             }
         }
         .onAppear(perform: refresh)

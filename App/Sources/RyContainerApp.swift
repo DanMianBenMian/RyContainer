@@ -12,16 +12,13 @@ struct RyContainerApp: App {
     var body: some Scene {
         WindowGroup {
             RootView()
-                .preferredColorScheme(.light)
         }
     }
 }
 
-/// The native UI drawn on top of the guest kernel screen.
-///
-/// Strictly two menus: App and File. Both are native host-surface SwiftUI,
-/// never running inside the microkernel. When the kernel is up, the guest
-/// framebuffer sits behind the translucent shell so the display path is real.
+/// Native two-tab shell: App and File. Both tabs are ordinary host SwiftUI
+/// with their own NavigationStack, never guest processes. A compact floating
+/// capsule reports live kernel execution without blocking navigation.
 struct RootView: View {
     @ObservedObject private var engine = RyContainerEngine.shared
     @ObservedObject private var kernel = KernelAssetManager.shared
@@ -31,120 +28,76 @@ struct RootView: View {
     enum Tab: Hashable { case app, file }
 
     var body: some View {
-        ZStack {
-            if engine.showScreen {
-                GuestScreenView().ignoresSafeArea()
-            } else {
-                Theme.canvas.ignoresSafeArea()
+        ZStack(alignment: .bottom) {
+            TabView(selection: $selection) {
+                AppMenuView(engine: engine)
+                    .tabItem { Label("App", systemImage: "app.badge") }
+                    .tag(Tab.app)
+                FileMenuView()
+                    .tabItem { Label("File", systemImage: "folder") }
+                    .tag(Tab.file)
             }
-
-            VStack(spacing: 0) {
-                topBar
-                TabView(selection: $selection) {
-                    AppMenuView(engine: engine)
-                        .tabItem {
-                            Label("App", systemImage: "app.badge")
-                        }
-                        .tag(Tab.app)
-                    FileMenuView()
-                        .tabItem {
-                            Label("File", systemImage: "folder")
-                        }
-                        .tag(Tab.file)
-                }
-                .tabViewStyle(.page(indexDisplayMode: .never))
-            }
-            .background(engine.showScreen ? AnyShapeStyle(.ultraThinMaterial)
-                                          : AnyShapeStyle(Theme.canvas))
 
             if engine.running {
-                executionOverlay
+                liveCapsule
+                    .padding(.bottom, 76)   // clear of the native tab bar and home indicator
+                    .transition(.move(edge: .bottom).opacity)
+                    .animation(.easeOut(duration: 0.2), value: engine.running)
             }
         }
         .sheet(isPresented: $showConsole) { ConsoleSheet() }
         .sheet(isPresented: $kernel.showPrompt) { KernelDownloadSheet() }
-        .onAppear { _ = kernel.requestIfNeeded() }
+        .environmentObject(kernel)
+        .environment(\.openConsole, OpenConsoleAction { showConsole = true })
     }
 
-    private var topBar: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("RyContainer")
-                    .font(.system(size: 17, weight: .semibold))
-                Text(engine.running ? engine.stageText :
-                     engine.showScreen ? "内核 \(engine.lastStatus) · rc=\(engine.lastRC)" : "内核待机")
-                    .font(.system(size: 11))
-                    .foregroundColor(Theme.textMuted)
-                Text("已执行 \(engine.executedInsns) 条\(engine.maxInsns > 0 ? " / \(engine.maxInsns)" : "") · PC=0x\(String(engine.currentPC, radix: 16)) · \(String(format: "%.1f", engine.mips)) MIPS")
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundColor(Theme.textFaint)
-                    .lineLimit(1)
-            }
-            Spacer()
-            Button {
-                if engine.running {
-                    engine.stop()
-                } else if !KernelAssetManager.shared.requestIfNeeded() {
-                    engine.start()
-                }
-            } label: {
-                Label(engine.running ? "停止" : "启动内核",
-                      systemImage: engine.running ? "stop.circle" : "play.circle.fill")
-                    .font(.system(size: 13, weight: .medium))
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
-                    .background(Theme.accentDim, in: Capsule())
-            }
-            Button {
-                showConsole = true
-            } label: {
-                Image(systemName: "terminal")
-                    .font(.system(size: 15))
-                    .foregroundColor(Theme.textMuted)
-                    .frame(width: 32, height: 32)
-                    .background(Theme.surfaceHi, in: Circle())
-            }
-        }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 10)
-        .background(.ultraThinMaterial)
-    }
-
-    private var executionOverlay: some View {
-        VStack(spacing: 14) {
+    private var liveCapsule: some View {
+        HStack(spacing: 10) {
             ProgressView()
                 .progressViewStyle(.circular)
-            Text(engine.stageText)
-                .font(.system(size: 15, weight: .semibold))
-            VStack(spacing: 4) {
-                Text("已执行 \(engine.executedInsns) 条指令")
-                    .font(.system(size: 22, weight: .semibold, design: .monospaced))
-                if engine.maxInsns > 0 {
-                    ProgressView(value: Double(min(engine.executedInsns, engine.maxInsns)),
-                                 total: Double(engine.maxInsns))
-                        .progressViewStyle(.linear)
-                        .frame(width: 260)
-                    Text("上限 \(engine.maxInsns) 条 · \(String(format: "%.1f", engine.mips)) MIPS")
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundColor(Theme.textMuted)
-                }
-                Text("PC=0x\(String(engine.currentPC, radix: 16)) · \(engine.liveStage == 2 ? "EL0 App" : "EL1 Kernel")")
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundColor(Theme.textFaint)
+                .controlSize(.small)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(engine.stageText)
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+                Text("\(engine.executedInsns.formatted()) 条 · \(String(format: "%.1f", engine.mips)) MIPS · PC=0x\(String(engine.currentPC, radix: 16))")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
-            Button("停止") { engine.stop() }
-                .font(.system(size: 13, weight: .medium))
-                .padding(.horizontal, 20)
-                .padding(.vertical, 7)
-                .background(Theme.surfaceHi, in: Capsule())
+            Spacer(minLength: 0)
+            Button(role: .destructive) { engine.stop() } label: {
+                Text("停止")
+                    .font(.subheadline.weight(.medium))
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
         }
-        .padding(28)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
-        .shadow(radius: 16)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .background(.regularMaterial, in: Capsule())
+        .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
+        .padding(.horizontal, 16)
     }
 }
 
+private struct OpenConsoleAction {
+    let run: () -> Void
+}
+
+private extension EnvironmentValues {
+    var openConsole: OpenConsoleAction {
+        get { self[OpenConsoleKey.self] }
+        set { self[OpenConsoleKey.self] = newValue }
+    }
+}
+
+private struct OpenConsoleKey: EnvironmentKey {
+    static let defaultValue = OpenConsoleAction {}
+}
+
 private struct ConsoleSheet: View {
+    @Environment(\.dismiss) private var dismiss
     @State private var lines: [RyLog.Entry] = RyLog.recent(600)
     private let timer = Timer.publish(every: 1.0, on: .main, in: .common).autoconnect()
 
@@ -155,7 +108,7 @@ private struct ConsoleSheet: View {
                     ForEach(lines) { e in
                         Text("[\(e.time)] \(e.level.uppercased()) \(e.tag): \(e.message)")
                             .font(.system(size: 10, design: .monospaced))
-                            .foregroundColor(e.level == "error" ? Theme.danger : Theme.text)
+                            .foregroundStyle(e.level == "error" ? Theme.danger : Theme.text)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
@@ -163,9 +116,13 @@ private struct ConsoleSheet: View {
             }
             .background(Theme.canvas)
             .navigationTitle("底层原始日志")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("关闭") { lines = RyLog.recent(600) }
+                    Button("刷新") { lines = RyLog.recent(600) }
+                }
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("关闭") { dismiss() }
                 }
             }
         }

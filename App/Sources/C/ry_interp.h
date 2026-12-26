@@ -12,6 +12,7 @@ enum {
     RY_ERR_LIMIT = -4,        /* instruction budget exhausted */
     RY_ERR_HALT = -5,         /* WFI/WFE/HLT/BRK */
     RY_ERR_SVC = -6,          /* SVC/HVC/SMC (svc_imm holds the immediate) */
+    RY_ERR_STOPPED = -7,      /* host requested stop via progress callback */
 };
 
 typedef struct {
@@ -33,9 +34,10 @@ typedef struct {
 } RyCpu;
 
 /* Called periodically from the interpreter loop so the host UI can show live
- * executed instruction counts without polling a lock. */
-typedef void (*ry_interp_progress_fn)(uint64_t insns, uint64_t max_insns,
-                                      uint64_t pc, void *ctx);
+ * executed instruction counts without polling a lock. Return non-zero to ask
+ * the interpreter to stop cooperatively (RY_ERR_STOPPED). */
+typedef int (*ry_interp_progress_fn)(uint64_t insns, uint64_t max_insns,
+                                     uint64_t pc, void *ctx);
 
 struct RyInterp;
 
@@ -82,6 +84,9 @@ typedef struct RyInterp {
     /* Optional SVC handler and context (preserved across reset). */
     ry_interp_svc_fn svc_handler;
     void *svc_ctx;
+
+    /* Cooperative stop request from the host UI thread. */
+    volatile int stop_requested;
 } RyInterp;
 #define RY_PC_SAMPLE_EVERY 131072u
 #define RY_PROGRESS_EVERY  65536u
@@ -108,6 +113,7 @@ extern "C" {
 void ry_interp_reset(RyInterp *in, uint64_t entry);
 int ry_interp_step(RyInterp *in);
 int ry_interp_run(RyInterp *in, uint64_t stop_pc, uint64_t max_insns);
+void ry_interp_request_stop(RyInterp *in);   /* max_insns == 0 means unlimited */
 
 /* Internal helpers shared between the decoder and its sub-decoders. */
 int decode_bitmask(unsigned n, unsigned imms, unsigned immr, int is64, uint64_t *out);

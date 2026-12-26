@@ -70,6 +70,8 @@ final class RyContainerEngine: ObservableObject {
     private var timer: Timer?
     private var lastSampleInsns: UInt64 = 0
     private var lastSampleTime = Date()
+    private var epoch: UInt64 = 0
+    private var stopping = false
 
     init() {
         timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
@@ -97,7 +99,6 @@ final class RyContainerEngine: ObservableObject {
     private func ensureKernel() -> Bool {
         if KernelAssetManager.shared.check() { return true }
         stageText = "内核未就绪"
-        _ = KernelAssetManager.shared.requestIfNeeded()
         return false
     }
 
@@ -123,69 +124,75 @@ final class RyContainerEngine: ObservableObject {
     }
 
     func start() {
-        guard !running else { return }
+        guard !running && !stopping else { return }
         guard ensureKernel() else { return }
+        epoch &+= 1
+        let e = epoch
         running = true
         activeApp = nil
         stageText = "启动内核…"
-        Task.detached(priority: .userInitiated) { await self.boot() }
+        Task.detached(priority: .userInitiated) { await self.boot(epoch: e) }
     }
 
     func startApp(_ app: InstalledApp) {
-        guard !running else { return }
+        guard !running && !stopping else { return }
         guard ensureKernel() else { return }
+        epoch &+= 1
+        let e = epoch
         running = true
         activeApp = app
         lastAppDiag = ""
         stageText = "加载 \(app.name)…"
         RyLog.log("host", "launch app \(app.id) -> \(GuestData.shared.appDir(for: app.id).appendingPathComponent("Source.ipa").lastPathComponent)")
-        Task.detached(priority: .userInitiated) { await self.runApp(app) }
+        Task.detached(priority: .userInitiated) { await self.runApp(app, epoch: e) }
     }
 
+    /// cooperative stop: never frees guest RAM while the interpreter thread is
+    /// still inside ry_interp_run (that would be a use-after-free crash).
     func stop() {
-        ry_engine_shutdown()
+        guard running else { return }
+        stopping = true
         running = false
-        showScreen = false
-        stageText = "已停止"
-        lastStatus = "已停止"
-        activeApp = nil
-        pollLive()
+        ry_engine_request_stop()
+        stageText = "正在停止…"
+        lastStatus = "正在停止…"
+        RyLog.log("host", "stop requested at insns=\(executedInsns)")
     }
 
-    private func boot() async {
+    private func boot(epoch e: UInt64) async {
         guard initEngine() == 0 else {
-            await finish(rc: Int(lastRC), label: lastStatus)
+            await finish(rc: Int(lastRC), label: lastStatus, epoch: e)
             return
         }
         let kcURL = KernelAssetManager.shared.kernelURLFile
         guard let kc = try? Data(contentsOf: kcURL, options: .mappedIfSafe) else {
             RyLog.log("engine", "missing Documents/bootkc", level: .error)
-            await finish(rc: -1, label: "missing bootkc")
+            await finish(rc: -1, label: "missing bootkc", epoch: e)
             return
         }
         RyLog.log("engine", "kernelcache \(kc.count) bytes")
         stageText = "执行内核…"
 
         var status = RyEngineStatus()
-        let maxInsns: UInt64 = 8_000_000
+        let maxInsns: UInt64 = 0   // unlimited; host stop is the only bound
         let rc = kc.withUnsafeBytes { raw -> Int32 in
             guard let base = raw.baseAddress else { return -1 }
             return ry_engine_boot_kernel(base, UInt64(kc.count), maxInsns, &status)
         }
         let detail = String(cString: ry_engine_detail(&status))
         RyLog.log("engine", "kernel rc=\(rc) \(detail)")
-        await finish(rc: Int(rc), label: detail)
+        await finish(rc: Int(rc), label: detail, epoch: e)
     }
 
-    private func runApp(_ app: InstalledApp) async {
+    private func runApp(_ app: InstalledApp, epoch e: UInt64) async {
         guard initEngine() == 0 else {
-            await finish(rc: Int(lastRC), label: lastStatus)
+            await finish(rc: Int(lastRC), label: lastStatus, epoch: e)
             return
         }
         let ipaURL = GuestData.shared.appDir(for: app.id).appendingPathComponent("Source.ipa")
         guard let ipa = try? Data(contentsOf: ipaURL, options: .mappedIfSafe) else {
             RyLog.log("app", "missing Source.ipa for \(app.id)", level: .error)
-            await finish(rc: -1, label: "missing Source.ipa")
+            await finish(rc: -1, label: "missing Source.ipa", epoch: e)
             return
         }
         RyLog.log("app", "ipa \(ipa.count) bytes, \(app.name) (\(app.id))")
@@ -224,7 +231,7 @@ final class RyContainerEngine: ObservableObject {
         stageText = "执行 \(app.name)…"
         var status = RyEngineStatus()
         var diag = [CChar](repeating: 0, count: 512)
-        let maxInsns: UInt64 = 8_000_000
+        let maxInsns: UInt64 = 0   // unlimited; host stop is the only bound
         let rc = ipa.withUnsafeBytes { raw -> Int32 in
             guard let base = raw.baseAddress else { return -1 }
             return diag.withUnsafeMutableBufferPointer { dp in
@@ -235,14 +242,22 @@ final class RyContainerEngine: ObservableObject {
         let diagText = diag.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
         let detail = String(cString: ry_engine_detail(&status))
         RyLog.log("app", "run rc=\(rc) diag=\(diagText) status=\(detail)")
-        await finish(rc: Int(rc), label: detail, diag: diagText)
+        await finish(rc: Int(rc), label: detail, diag: diagText, epoch: e)
     }
 
-    private func finish(rc: Int, label: String, diag: String = "") async {
+    private func finish(rc: Int, label: String, diag: String = "", epoch e: UInt64) async {
+        guard e == epoch else { return }
+        stopping = false
         lastRC = rc
         lastStatus = label
         lastAppDiag = diag
-        stageText = rc == 0 ? "执行完成" : "执行中断 rc=\(rc)"
+        if rc == -7 {   /* RY_ERR_STOPPED: cooperative stop from ry_engine_request_stop */
+            stageText = "已手动停止"
+        } else if rc == 0 {
+            stageText = "执行完成"
+        } else {
+            stageText = "执行中断 rc=\(rc)"
+        }
         showScreen = true
         running = false
         pollLive()

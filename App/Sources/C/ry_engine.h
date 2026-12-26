@@ -63,8 +63,11 @@ typedef struct {
     uint64_t stage;
 } RyEngineLive;
 void ry_engine_live(RyEngineLive *out);
-void ry_engine_set_progress(void (*cb)(uint64_t insns, uint64_t max_insns,
-                                       uint64_t pc, void *ctx), void *ctx);
+/* Progress callback may return non-zero to stop the guest. max_insns == 0
+ * passed to boot/run means unlimited execution until exit or stop. */
+void ry_engine_set_progress(int (*cb)(uint64_t insns, uint64_t max_insns,
+                                      uint64_t pc, void *ctx), void *ctx);
+void ry_engine_request_stop(void);
 
 /* Host services exposed to EL0 apps through the minimal SVC ABI. */
 typedef struct {

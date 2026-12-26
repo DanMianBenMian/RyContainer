@@ -609,11 +609,16 @@ int ry_interp_step(RyInterp *in) {
     return RY_ERR_UNSUPPORTED;
 }
 
+void ry_interp_request_stop(RyInterp *in) {
+    if (in) in->stop_requested = 1;
+}
+
 int ry_interp_run(RyInterp *in, uint64_t stop_pc, uint64_t max_insns) {
     uint32_t every = in->pc_sample_every ? in->pc_sample_every : RY_PC_SAMPLE_EVERY;
     uint64_t pevery = in->progress_every ? in->progress_every : RY_PROGRESS_EVERY;
     uint64_t next_progress = pevery;
-    while (in->insns < max_insns) {
+    /* max_insns == 0 means run until the guest exits/faults or the host stops it. */
+    while ((max_insns == 0 || in->insns < max_insns) && !in->stop_requested) {
         if (stop_pc != 0 && in->cpu.pc == stop_pc) {
             if (in->progress) in->progress(in->insns, max_insns, in->cpu.pc, in->progress_ctx);
             return RY_OK;
@@ -629,7 +634,10 @@ int ry_interp_run(RyInterp *in, uint64_t stop_pc, uint64_t max_insns) {
         }
         if (in->progress && in->insns >= next_progress) {
             next_progress = in->insns + pevery;
-            in->progress(in->insns, max_insns, in->cpu.pc, in->progress_ctx);
+            if (in->progress(in->insns, max_insns, in->cpu.pc, in->progress_ctx)) {
+                in->stop_requested = 1;
+                return RY_ERR_STOPPED;
+            }
         }
         int rc = ry_interp_step(in);
         if (rc != RY_OK) {
@@ -638,7 +646,7 @@ int ry_interp_run(RyInterp *in, uint64_t stop_pc, uint64_t max_insns) {
         }
     }
     if (in->progress) in->progress(in->insns, max_insns, in->cpu.pc, in->progress_ctx);
-    return RY_ERR_LIMIT;
+    return in->stop_requested ? RY_ERR_STOPPED : RY_ERR_LIMIT;
 }
 
 void ry_interp_reset(RyInterp *in, uint64_t entry) {
@@ -659,4 +667,5 @@ void ry_interp_reset(RyInterp *in, uint64_t entry) {
     in->svc_imm = 0;
     in->svc_pc = 0;
     in->pc_sample_count = 0;   /* don't leak selftest samples into boot */
+    in->stop_requested = 0;
 }

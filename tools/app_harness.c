@@ -92,9 +92,11 @@ static uint64_t load_file(const char *path, uint8_t *dst, uint64_t cap) {
 static char g_written[512];
 static size_t g_written_len;
 static int g_progress_calls;
-static void progress_cb(uint64_t insns, uint64_t max_insns, uint64_t pc, void *ctx) {
+static int g_stop_after = -1;
+static int progress_cb(uint64_t insns, uint64_t max_insns, uint64_t pc, void *ctx) {
     (void)insns; (void)max_insns; (void)pc; (void)ctx;
     g_progress_calls++;
+    return g_stop_after >= 0 && g_progress_calls > g_stop_after;
 }
 static int64_t host_write(void *ctx, const char *text, uint64_t len) {
     (void)ctx;
@@ -167,6 +169,17 @@ int main(void) {
     RyEngineLive live;
     ry_engine_live(&live);
     check(live.stage == RY_STAGE_APP && live.insns > 0, "live telemetry");
+
+    /* Unlimited run (max_insns=0) with a cooperative stop from the host. */
+    g_progress_calls = 0;
+    g_stop_after = 2;
+    uint32_t spin = 0x14000000u;   /* b . */
+    memcpy(g_ram + 0x10000, &spin, 4);
+    int src = ry_engine_run_at(0x10000, 0, &st);
+    check(src == RY_ERR_STOPPED, "unlimited run stops cooperatively (rc=-7)");
+    check(g_progress_calls == 3, "stop fired on 3rd progress callback");
+    check(st.detail[0] != 0 && strstr(st.detail, "rc=-7") != NULL, "stop detail readable");
+    g_stop_after = -1;
 
     /* Real-world IPA parse check (42+ MB ZIP with code signature, assets, etc.) */
     uint64_t real_len = load_file("../../RyBox.ipa", g_ipa, sizeof(g_ipa));
