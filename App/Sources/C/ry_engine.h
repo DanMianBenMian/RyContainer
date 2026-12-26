@@ -140,6 +140,30 @@ uint32_t ry_engine_dsc_images(void);
 uint32_t ry_engine_dsc_symbols(void);
 uint32_t ry_engine_dsc_resolved(void);
 
+/* ---- complete guest OS root filesystem (Documents/rootfs) ---- */
+#include "ry_rootfs.h"
+void     ry_engine_set_vfs_host(const RyVfsHost *host);
+int      ry_engine_mount_rootfs(void);
+RyRootfs *ry_engine_rootfs(void);
+
+/* ---- v16 guest userspace (EL0 init + desktop Mach-O processes) ---- */
+#include "ry_userspace_abi.h"
+#include "ry_userspace.h"
+
+int      ry_engine_start_desktop(void);
+int      ry_engine_desktop_set_apps(const RyUsAppDesc *apps, uint32_t count);
+int      ry_engine_desktop_add_app(uint32_t index, const char *name,
+                                   uint32_t color, uint32_t id,
+                                   const uint8_t *icon_rgba);
+void     ry_engine_desktop_touch(uint32_t x, uint32_t y, uint32_t type, uint32_t id);
+int      ry_engine_desktop_active(void);
+int      ry_engine_desktop_exited(void);
+uint32_t ry_engine_desktop_active_app(void);
+uint64_t ry_engine_userspace_insns(void);
+void     ry_engine_set_app_bytes(ry_us_app_bytes_fn fn, void *ctx);
+int      ry_engine_launch_app(uint32_t index);
+int      ry_engine_app_svc_handler(RyInterp *in, uint32_t imm, void *ctx);
+
 #ifdef __cplusplus
 }
 #endif

@@ -19,18 +19,20 @@ struct FileItem: Identifiable, Equatable, Sendable {
     let size: Int64
 }
 
-/// Persistent guest data volume, implemented natively in the host app.
+/// Persistent guest data volume, now living inside the guest OS rootfs.
 ///
-/// The built-in File browser and the App list live here, not inside the
-/// microkernel. Every installed app gets an isolated Documents/Library pair:
+/// The full OS root is Documents/rootfs; guest user data is mounted at
+/// /private/var/mobile (which this class exposes as `root`), keeping the
+/// classic Apple data layout:
 ///
-///   Documents/GuestData/
+///   Documents/rootfs/private/var/mobile/
 ///     manifest.json
 ///     System/
 ///     App/<app-id>/Source.ipa
 ///     App/<app-id>/Documents/
 ///     App/<app-id>/Library/
 ///     Library/
+///     Documents/
 final class GuestData: ObservableObject {
     static let shared = GuestData()
 
@@ -45,18 +47,23 @@ final class GuestData: ObservableObject {
     private let lock = NSLock()
 
     init() {
-        let docs = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        root = docs.appendingPathComponent("GuestData", isDirectory: true)
+        let rootfs = RyRootfsHost.shared
+        root = rootfs.mobileURL
         systemURL = root.appendingPathComponent("System", isDirectory: true)
-        appRootURL = root.appendingPathComponent("App", isDirectory: true)
-        libraryURL = root.appendingPathComponent("Library", isDirectory: true)
+        appRootURL = rootfs.appRootURL
+        libraryURL = rootfs.libraryURL
     }
 
     func mount() {
-        for dir in [root, systemURL, appRootURL, libraryURL] {
+        RyRootfsHost.shared.mount()
+        for dir in [root, systemURL, appRootURL, libraryURL, rootfsDocumentsURL] {
             try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
         }
         load()
+    }
+
+    private var rootfsDocumentsURL: URL {
+        RyRootfsHost.shared.documentsURL
     }
 
     func load() {

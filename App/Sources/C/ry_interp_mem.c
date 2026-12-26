@@ -386,7 +386,11 @@ int ry_interp_loadstore(RyInterp *in, uint32_t insn, uint64_t pc) {
      * Previously this whole space was misclassified as the 0x08000000
      * exclusive space, which is why every ldclra/ldeoral/swpa hit
      * RY_ERR_UNSUPPORTED. */
-    if ((insn & 0x3f000000) == 0x38000000 && BIT(insn, 21)) {
+    /* True LSE atomics also require bits[11:10]=00 (otherwise ordinary
+     * LDR/LDRB unsigned-offset / register-offset lives in the same 0x38000000
+     * space, e.g. `ldrb w10, [x8, x9]` = 0x3869690a). */
+    if ((insn & 0x3f000c00) == 0x38000000 && BIT(insn, 21) &&
+        BITS(insn, 15, 12) <= 8) {
         unsigned size = 1u << BITS(insn, 31, 30);
         unsigned rs = BITS(insn, 20, 16), op = BITS(insn, 15, 12);
         unsigned rn = BITS(insn, 9, 5), rt = BITS(insn, 4, 0);

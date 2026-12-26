@@ -13,6 +13,7 @@ enum {
     RY_ERR_HALT = -5,         /* WFI/WFE/HLT/BRK */
     RY_ERR_SVC = -6,          /* SVC/HVC/SMC (svc_imm holds the immediate) */
     RY_ERR_STOPPED = -7,      /* host requested stop via progress callback */
+    RY_ERR_YIELD = -8,        /* guest userspace yielded to the scheduler */
 };
 
 typedef struct {

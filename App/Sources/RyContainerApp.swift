@@ -42,18 +42,17 @@ struct RootView: View {
                     .tag(Tab.setting)
             }
 
-            if engine.running && engine.desktopActive {
-                liveCapsule
-                    .padding(.bottom, 76)   // clear of the native tab bar and home indicator
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                    .animation(.easeOut(duration: 0.2), value: engine.running)
-            }
+            // v16: no host top bar or floating capsule over the guest desktop.
+            // Diagnostics stay in RyLog / LAN dev server; the guest SpringBoard
+            // owns the entire screen (including its own status bar and Home key).
         }
         .overlay {
             if engine.running && !engine.desktopActive {
                 BootScreenView(engine: engine)
             } else if engine.desktopActive {
-                DesktopView()
+                GuestScreenView(showTestBadge: false, acceptsInput: true)
+                    .statusBarHidden(true)
+                    .persistentSystemOverlays(.hidden)
                     .transition(.opacity)
             }
         }
@@ -70,34 +69,6 @@ struct RootView: View {
         }
     }
 
-    private var liveCapsule: some View {
-        HStack(spacing: 10) {
-            ProgressView()
-                .progressViewStyle(.circular)
-                .controlSize(.small)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(engine.stageText)
-                    .font(.caption.weight(.semibold))
-                    .lineLimit(1)
-                Text("\(engine.executedInsns.formatted()) 条 · \(String(format: "%.1f", engine.mips)) MIPS · PC=0x\(String(engine.currentPC, radix: 16))")
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 0)
-            Button(role: .destructive) { engine.stop() } label: {
-                Text("停止")
-                    .font(.subheadline.weight(.medium))
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
-        .background(.regularMaterial, in: Capsule())
-        .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
-        .padding(.horizontal, 16)
-    }
 }
 
 struct OpenConsoleAction {

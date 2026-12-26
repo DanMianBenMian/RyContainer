@@ -28,6 +28,8 @@
 #include "ry_dsc.h"
 #include "ry_pager.h"
 #include "ry_ipa_frameworks.h"
+#include "ry_rootfs.h"
+#include "ry_userspace.h"
 
 #if defined(__APPLE__)
 #include <sys/mman.h>
@@ -69,12 +71,20 @@ static RyIpaFrameworks g_ipa_fw;
 static RyPager g_pager;
 static uint8_t *g_page_bitmap;
 static uint32_t g_dsc_resolved;
+static ry_us_app_bytes_fn g_app_bytes_provider;
+static void *g_app_bytes_ctx;
+static RyVfsHost g_vfs_host;
+static RyRootfs g_rootfs;
 
 /* JIT backend state */
 #if RY_HAVE_JIT
 static HvMachine *g_machine;
 static HvCpu *g_cpu;
 #endif
+
+static int app_thunk_handler(void *ctx, RyInterp *in, uint32_t index);
+static uint64_t engine_dsc_symbol_resolver(void *ctx, const char *name,
+                                           const char *dylib, int32_t addend);
 
 static void set_detail(RyEngineStatus *s, const char *fmt, ...) {
     va_list ap;
@@ -87,25 +97,10 @@ static int engine_progress(uint64_t insns, uint64_t max_insns, uint64_t pc, void
     g_live_insns = insns;
     g_live_max = max_insns;
     g_live_pc = pc;
+    if (g_rootfs.mounted) ry_rootfs_set_boot_info(&g_rootfs, insns, insns / 10000ull);
 
-    /* The kernel enters a `yield; b .` spin very early (~0.1M insns) while
-     * waiting for interrupts, so PC stability alone is NOT a boot-complete
-     * signal. Gate desktop entry on a real early-boot workload (50M insns)
-     * AND a settled PC. Once GIC/timer IRQs are implemented and the kernel
-     * reaches userspace, this should be replaced by the actual boot marker. */
-    if (g_live_stage == RY_STAGE_KERNEL && !g_boot_ready && g_interp) {
-        uint32_t n = g_interp->pc_sample_count;
-        int settled = 0;
-        if (n >= 8 && insns >= g_boot_gate) {
-            uint64_t last = g_interp->pc_samples[n - 1];
-            settled = 1;
-            for (uint32_t i = n - 7; i < n; i++) {
-                if (g_interp->pc_samples[i] != last) { settled = 0; break; }
-            }
-        }
-        if (settled) g_boot_ready = 1;
-    }
-
+    /* Boot-ready is no longer a PC-stability proxy: it is set only when the
+     * kernel handoff actually starts the EL0 guest userspace desktop. */
     if (g_stop_requested) return 1;
     if (g_progress_cb && g_progress_cb(insns, max_insns, pc, g_progress_ctx)) {
         g_stop_requested = 1;
@@ -233,12 +228,20 @@ int ry_engine_init(uint64_t ram_bytes, int backend, RyEngineStatus *out) {
     g_interp = (RyInterp *)calloc(1, sizeof(RyInterp));
     if (!g_interp) { if (out) set_detail(out, "CPU 状态分配失败"); return -2; }
     g_interp->mem = g_ram;
-    g_interp->mem_size = ram_bytes;
+    /* On iOS g_ram is the 12 GiB sparse map (g_ram_bytes = RY_SPARSE_VA_BYTES),
+     * while ram_bytes passed by the caller is only the 1.5 GiB physical budget.
+     * Using ram_bytes here would put the entire 5.23 GiB DSC out of range. */
+    g_interp->mem_size = g_ram_bytes;
     g_interp->uart_byte = g_uart_sink;
     g_interp->progress = engine_progress;
     g_interp->progress_ctx = NULL;
     g_interp->progress_every = RY_PROGRESS_EVERY;
+    ry_userspace_attach(g_interp, g_ram, g_ram_bytes);
     if (out) out->stage = 2;
+
+    /* Mount the complete guest OS rootfs before EL1/EL0 execution starts. */
+    ry_engine_mount_rootfs();
+    ry_userspace_attach_vfs(&g_rootfs);
 
     g_backend = RY_BACKEND_INTERP;
     g_ready = 1;
@@ -457,6 +460,7 @@ void ry_engine_shutdown(void) {
     if (g_cpu) { free(g_cpu); g_cpu = NULL; }
     if (g_machine) { hv_machine_free(g_machine); free(g_machine); g_machine = NULL; }
 #endif
+    ry_userspace_shutdown();
     if (g_interp) { free(g_interp); g_interp = NULL; }
     ry_ipa_fw_free(&g_ipa_fw);
     ry_dsc_exports_free(&g_dsc);
@@ -523,7 +527,13 @@ int ry_engine_boot_kernel(const void *data, uint64_t len, uint64_t max_insns,
     g_interp->svc_handler = NULL;
     g_interp->svc_ctx = NULL;
     g_interp->pc_sample_every = RY_PC_SAMPLE_EVERY;   /* boot diagnostics */
-    int run = ry_interp_run(g_interp, 0, max_insns);
+    /* Kernel phase: execute up to the configured boot gate (or max_insns),
+     * then hand off to the real EL0 guest userspace desktop. The kernel still
+     * spins in `yield; b .` waiting for GIC/timer interrupts; once IRQ injection
+     * lands, this gate becomes the interrupt-driven XNU boot path. */
+    uint64_t k_budget = g_boot_gate;
+    if (max_insns > 0 && max_insns < k_budget) k_budget = max_insns;
+    int run = ry_interp_run(g_interp, 0, k_budget);
     g_live_insns = g_interp->insns;
     g_live_pc = g_interp->cpu.pc;
 
@@ -589,7 +599,74 @@ int ry_engine_boot_kernel(const void *data, uint64_t len, uint64_t max_insns,
                             (unsigned long long)g_interp->insns, run,
                             (unsigned long long)g_interp->cpu.pc);
     }
+
+    if (run == RY_ERR_LIMIT && !g_stop_requested) {
+        /* Hand off from EL1 kernel to EL0 guest userspace desktop. */
+        int urc = ry_engine_start_desktop();
+        if (urc == 0) {
+            ry_userspace_run(max_insns);
+            g_live_insns = ry_userspace_insns() + g_interp->insns;
+            g_boot_ready = 0;
+            if (out) set_detail(out, "内核 %llu 条 → 用户态桌面 %llu 条",
+                                (unsigned long long)g_interp->insns,
+                                (unsigned long long)ry_userspace_insns());
+            return 0;
+        }
+        if (out) set_detail(out, "内核完成但用户态桌面启动失败 rc=%d", urc);
+        return urc;
+    }
     return run;
+}
+
+/* ---------------- guest userspace (EL0 desktop) ---------------- */
+
+int ry_engine_start_desktop(void) {
+    if (!g_ready || !g_interp || !g_ram) return -1;
+    int rc = ry_userspace_init(g_interp, g_ram, g_ram_bytes, g_uart_sink,
+                               app_thunk_handler, NULL,
+                               engine_dsc_symbol_resolver, NULL,
+                               g_app_bytes_provider, g_app_bytes_ctx);
+    if (rc != 0) return rc;
+    g_live_stage = RY_STAGE_APP;
+    g_boot_ready = 1;
+    return 0;
+}
+
+int ry_engine_desktop_set_apps(const RyUsAppDesc *apps, uint32_t count) {
+    return ry_userspace_set_apps(apps, count);
+}
+
+int ry_engine_desktop_add_app(uint32_t index, const char *name,
+                              uint32_t color, uint32_t id,
+                              const uint8_t *icon_rgba) {
+    return ry_userspace_set_app_slot(index, name, color, id, icon_rgba);
+}
+
+void ry_engine_desktop_touch(uint32_t x, uint32_t y, uint32_t type, uint32_t id) {
+    ry_userspace_touch(x, y, type, id);
+    ry_mt_inject(x, y, type, id);
+}
+
+int ry_engine_desktop_active(void) { return ry_userspace_active(); }
+int ry_engine_desktop_exited(void) { return ry_userspace_desktop_exited(); }
+uint32_t ry_engine_desktop_active_app(void) { return ry_userspace_active_app(); }
+uint64_t ry_engine_userspace_insns(void) { return ry_userspace_insns(); }
+
+void ry_engine_set_app_bytes(ry_us_app_bytes_fn fn, void *ctx) {
+    g_app_bytes_provider = fn;
+    g_app_bytes_ctx = ctx;
+}
+
+int ry_engine_launch_app(uint32_t index) {
+    if (!g_ready || !ry_userspace_active()) return -1;
+    /* Ask the guest desktop to launch by injecting a synthetic icon tap at
+     * the corresponding grid cell; guest-side hit testing performs the launch. */
+    int col = (int)(index % 4), row = (int)(index / 4);
+    uint32_t x = (uint32_t)(84 + col * 220 + 40);
+    uint32_t y = (uint32_t)(150 + row * 168 + 40);
+    ry_userspace_touch(x, y, RY_TOUCH_DOWN, 1);
+    ry_userspace_touch(x, y, RY_TOUCH_UP, 1);
+    return 0;
 }
 
 void ry_engine_set_uart(void (*sink)(char)) {
@@ -601,6 +678,28 @@ void ry_engine_set_host_io(const RyAppHostIO *io) {
     if (io) g_host_io = *io;
     else memset(&g_host_io, 0, sizeof(g_host_io));
 }
+
+void ry_engine_set_vfs_host(const RyVfsHost *host) {
+    if (host) g_vfs_host = *host;
+    else memset(&g_vfs_host, 0, sizeof(g_vfs_host));
+}
+
+int ry_engine_mount_rootfs(void) {
+    if (!g_vfs_host.open || !g_vfs_host.mkdir || !g_vfs_host.write) return RY_VFS_ERR_IO;
+    ry_rootfs_init(&g_rootfs, &g_vfs_host, "Documents/rootfs");
+    int rc = ry_rootfs_mount(&g_rootfs);
+    if (g_uart_sink) {
+        char buf[160];
+        snprintf(buf, sizeof(buf), "rootfs: mount %s rc=%d files=%u %s",
+                 rc == 0 ? "OK" : "FAIL", rc, g_rootfs.file_count,
+                 rc == 0 ? "" : ry_rootfs_last_error());
+        for (char *p = buf; *p; p++) g_uart_sink(*p);
+        g_uart_sink('\n');
+    }
+    return rc;
+}
+
+RyRootfs *ry_engine_rootfs(void) { return g_rootfs.mounted ? &g_rootfs : NULL; }
 
 /* Minimal EL0 host ABI: x16 holds the call number, x0..x4 hold arguments,
  * x0 receives the return value. Unknown calls trap with svc_imm/svc_pc set so
@@ -795,10 +894,12 @@ static int app_thunk_handler(void *ctx, RyInterp *in, uint32_t index) {
     return RY_OK;
 }
 
-static int app_svc_handler(RyInterp *in, uint32_t imm, void *ctx) {
+int ry_engine_app_svc_handler(RyInterp *in, uint32_t imm, void *ctx) {
     (void)imm; (void)ctx;
     RyCpu *c = &in->cpu;
     uint64_t call = c->x[16];
+    if (ry_userspace_vfs_svc(in, call)) return 0;
+    if (call == RY_US_SVC_YIELD) return RY_ERR_YIELD;
     if (call == RY_APP_SVC_EXIT) {
         in->halted = 1;
         return RY_ERR_HALT;
@@ -916,7 +1017,7 @@ int ry_engine_run_ipa(const uint8_t *ipa, uint64_t len, uint64_t max_insns,
     g_interp->cpu.x[2] = app.stack_top + 24;  /* envp */
     g_interp->cpu.x[3] = 0;
     g_interp->uart_byte = g_uart_sink;
-    g_interp->svc_handler = app_svc_handler;
+    g_interp->svc_handler = ry_engine_app_svc_handler;
     g_interp->svc_ctx = NULL;
     g_interp->pc_sample_every = RY_PC_SAMPLE_EVERY;
 

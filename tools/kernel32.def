@@ -10,3 +10,14 @@ ExitProcess
 GetEnvironmentVariableA
 VirtualAlloc
 VirtualFree
+CreateDirectoryA
+GetFileAttributesA
+DeleteFileA
+RemoveDirectoryA
+SetFilePointer
+SetEndOfFile
+GetFileSizeEx
+FindFirstFileA
+FindNextFileA
+FindClose
+GetLastError

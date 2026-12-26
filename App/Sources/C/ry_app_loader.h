@@ -56,6 +56,7 @@ typedef struct {
     uint64_t load_base;
     uint64_t entry;
     uint64_t stack_top;
+    uint64_t requested_stack_top;   /* optional caller-supplied EL0 stack top */
     uint64_t text_size;
     uint64_t data_size;
     int segments;

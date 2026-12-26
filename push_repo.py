@@ -128,14 +128,18 @@ def main():
     new_tree = api(f'/repos/{REPO}/git/trees', 'POST',
                    {'base_tree': base_tree, 'tree': tree})
     commit = api(f'/repos/{REPO}/git/commits', 'POST', {
-        'message': 'feat: GitHub-hosted 5.2GB DSC subcaches + real guest framebuffer boot screen\n\n'
-                   '- upload_dsc_subcache.py publishes 79 split caches + SHA-256 manifest\n'
-                   '- DscSubcacheManager: resumable range download, streaming SHA-256,\n'
-                   '  auto re-attach to interpreter; Setting + download sheet UI\n'
-                   '- BootScreenView now maps ry_engine_fb_pixels() directly; no host Apple logo\n'
-                   '- guest framebuffer starts opaque black; guest-write flag distinguishes\n'
-                   '  real guest display output from pre-logo state\n'
-                   '- RYEH0001 4,533,244 exported symbols + 14 bundled IPA frameworks intact\n',
+        'message': 'feat(v16): full guest rootfs + launchd + SpringBoard desktop\n\n'
+                   '- Documents/rootfs becomes guest "/": /private/etc, /private/var/mobile,\n'
+                   '  /dev + /proc virtual filesystems, /var /tmp /etc virtual symlinks\n'
+                   '- guest /sbin/init (pid1) prints iPad10 identity, mounts, os-release,\n'
+                   '  execs SpringBoard; EL0 cooperative scheduler runs init + desktop + IPA\n'
+                   '- guest SpringBoard arm64 Mach-O: status bar, Spotlight, icon grid,\n'
+                   '  Dock, Control Center, App Switcher, Settings, Files, Notes, Sileo,\n'
+                   '  Terminal, Home key; 15 stock apps + imported IPA icons\n'
+                   '- RootView now maps ry_engine_fb_pixels() with inverse-scaled touch\n'
+                   '  injection; no host top bar or synthetic desktop overlay\n'
+                   '- Swift bridges real PNG icons (64x64 RGBA) and IPA bytes to guest\n'
+                   '- local harnesses: rootfs/desktop/app all pass\n',
         'tree': new_tree['sha'],
         'parents': [base_sha],
     })

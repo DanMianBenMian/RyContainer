@@ -1,5 +1,7 @@
 import Foundation
 import Darwin
+import CoreGraphics
+import ImageIO
 
 /// Host callbacks and the C engine worker.
 ///
@@ -51,14 +53,119 @@ enum RyEngineHost {
     }
 
     static func safeGuestPath(_ ptr: UnsafePointer<CChar>?, _ len: UInt64) -> URL? {
-        guard let ptr, len > 0, len < 256 else { return nil }
+        guard let ptr, len > 0, len < 4096 else { return nil }
         let bytes = UnsafeBufferPointer(start: ptr, count: Int(len)).map { UInt8(bitPattern: $0) }
         guard let s = String(bytes: bytes, encoding: .utf8),
-              !s.contains(".."), !s.hasPrefix("/"), !s.contains("\0") else { return nil }
-        let root = GuestData.shared.root
-        let url = root.appendingPathComponent(s)
-        guard url.path.hasPrefix(root.path + "/") else { return nil }
+              !s.contains(".."), !s.contains("\0") else { return nil }
+        let rootfs = RyRootfsHost.shared.root
+        // Canonical guest absolute paths (/private/var/...) map directly under rootfs.
+        // Legacy relative GuestData paths are redirected to /private/var/mobile/.
+        let rel: String
+        if s.hasPrefix("/") {
+            rel = String(s.dropFirst())
+        } else if s == "manifest.json" || s.hasPrefix("App/") || s.hasPrefix("System/") || s.hasPrefix("Library/") {
+            rel = "private/var/mobile/" + s
+        } else {
+            rel = s
+        }
+        let url = rootfs.appendingPathComponent(rel)
+        guard url.path.hasPrefix(rootfs.path + "/") else { return nil }
         return url
+    }
+
+    // MARK: - Guest SpringBoard app registration
+
+    /// Raw icon/IPA buffers owned by the C engine for the whole boot session.
+    static var guestIconBuffers: [UnsafeMutableRawPointer] = []
+    static var guestIPABuffers: [String: UnsafeMutableRawPointer] = [:]
+    static let guestBufferLock = NSLock()
+
+    static let guestAppBytesProvider: ry_us_app_bytes_fn = { index, lenOut, _ in
+        let apps = GuestData.shared.apps
+        guard index < UInt32(apps.count) else {
+            lenOut?.pointee = 0
+            return nil
+        }
+        let app = apps[Int(index)]
+        guestBufferLock.lock()
+        let p = guestIPABuffers[app.id]
+        guestBufferLock.unlock()
+        guard let p else { lenOut?.pointee = 0; return nil }
+        // Length is cached alongside the pointer in guestIPALengths.
+        lenOut?.pointee = guestIPALengths[app.id] ?? 0
+        return p.assumingMemoryBound(to: UInt8.self)
+    }
+    static var guestIPALengths: [String: UInt64] = [:]
+
+    static func releaseGuestBuffers() {
+        guestBufferLock.lock()
+        for p in guestIconBuffers { p.deallocate() }
+        guestIconBuffers.removeAll()
+        for (_, p) in guestIPABuffers { p.deallocate() }
+        guestIPABuffers.removeAll()
+        guestIPALengths.removeAll()
+        guestBufferLock.unlock()
+    }
+
+    /// Decode an imported PNG icon to the exact 64x64 RGBA8888 layout that
+    /// ry_userspace_set_app_slot() copies into the guest icon region.
+    static func iconRGBA(_ url: URL?) -> Data? {
+        guard let url, let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        let opts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: Int(RY_US_ICON_SIZE),
+        ]
+        let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
+            ?? CGImageSourceCreateImageAtIndex(src, 0, nil)
+        guard let cg else { return nil }
+        let w = Int(RY_US_ICON_SIZE), h = Int(RY_US_ICON_SIZE)
+        let cs = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(data: nil, width: w, height: h,
+                                  bitsPerComponent: 8, bytesPerRow: w * 4,
+                                  space: cs,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        ctx.clear(CGRect(x: 0, y: 0, width: w, height: h))
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        guard let buf = ctx.data else { return nil }
+        return Data(bytes: buf, count: w * h * 4)
+    }
+
+    /// Publish imported IPAs (with real icons) into the guest SpringBoard
+    /// metadata table before boot handoff.
+    static func installDesktopApps() {
+        releaseGuestBuffers()
+        let apps = GuestData.shared.apps
+        var index: UInt32 = 0
+        for app in apps {
+            guard index < RY_US_MAX_APPS - 1 else { break }
+            var iconPtr: UnsafeMutableRawPointer? = nil
+            if let rgba = iconRGBA(GuestData.shared.iconURL(for: app)),
+               rgba.count == Int(RY_US_ICON_SIZE * RY_US_ICON_SIZE * 4) {
+                let p = UnsafeMutableRawPointer.allocate(byteCount: rgba.count, alignment: 4)
+                rgba.withUnsafeBytes { p.copyMemory(from: $0.baseAddress!, byteCount: rgba.count) }
+                guestIconBuffers.append(p)
+                iconPtr = p
+            }
+            let name = app.name.isEmpty ? app.id : app.name
+            name.withCString { cname in
+                ry_engine_desktop_add_app(index, cname, 0x5856d6ffu,
+                                          0x80000000u + index,
+                                          iconPtr?.assumingMemoryBound(to: UInt8.self))
+            }
+            let ipaURL = GuestData.shared.appDir(for: app.id).appendingPathComponent("Source.ipa")
+            if let data = try? Data(contentsOf: ipaURL, options: .mappedIfSafe), !data.isEmpty {
+                let p = UnsafeMutableRawPointer.allocate(byteCount: data.count, alignment: 8)
+                data.withUnsafeBytes { p.copyMemory(from: $0.baseAddress!, byteCount: data.count) }
+                guestBufferLock.lock()
+                guestIPABuffers[app.id] = p
+                guestIPALengths[app.id] = UInt64(data.count)
+                guestBufferLock.unlock()
+            }
+            index += 1
+        }
+        ry_engine_set_app_bytes(guestAppBytesProvider, nil)
+        RyLog.log("desktop", "guest SpringBoard registered \(index) imported IPA(s)")
     }
 
     static func feedUART(_ ch: CChar) {
@@ -85,6 +192,7 @@ enum RyEngineHost {
 
     static func initEngine() -> (Int32, String) {
         let ram: UInt64 = 1536 * 1024 * 1024
+        RyRootfsHost.shared.installBackend()
         var status = RyEngineStatus()
         let rc = ry_engine_init(ram, Int32(RY_BACKEND_INTERP), &status)
         let detail = String(cString: ry_engine_detail(&status))
@@ -96,6 +204,7 @@ enum RyEngineHost {
         io.vfs_read = hostVfsRead
         io.vfs_write = hostVfsWrite
         withUnsafePointer(to: &io) { ry_engine_set_host_io($0) }
+        installDesktopApps()
         RyDscHost.attach()
         var st = RyEngineStatus()
         let selftestRC = ry_engine_selftest(&st)
@@ -373,6 +482,8 @@ final class RyContainerEngine: ObservableObject {
         }
         showScreen = true
         running = false
+        if result.rc == -7 { desktopActive = false }
+        RyEngineHost.releaseGuestBuffers()
         pollLive()
         if let next = pendingApp {
             pendingApp = nil

@@ -568,7 +568,9 @@ int ry_app_load(const uint8_t *macho, uint64_t len, uint8_t *ram, uint64_t ram_s
     uint32_t thunk_cap = out->thunk_cap;
     uint64_t (*resolver)(void *, const char *, const char *, int32_t) = out->symbol_resolver;
     void *resolver_ctx = out->symbol_resolver_ctx;
+    uint64_t want_stack = out->requested_stack_top;
     memset(out, 0, sizeof(*out));
+    out->requested_stack_top = want_stack;
     out->thunks = thunks;
     out->thunk_cap = thunk_cap;
     out->symbol_resolver = resolver;
@@ -633,7 +635,7 @@ int ry_app_load(const uint8_t *macho, uint64_t len, uint8_t *ram, uint64_t ram_s
     }
 
     /* Minimal EL0 stack: argc=1, argv={"app", NULL}, envp={NULL}. */
-    uint64_t stack_top = 0x50000000ull;
+    uint64_t stack_top = want_stack ? want_stack : 0x50000000ull;
     if (stack_top > ram_size) stack_top = ram_size;
     uint64_t stack_base = stack_top > (1ull << 20) ? stack_top - (1ull << 20) : 0;
     memset(ram + stack_base, 0, (size_t)(stack_top - stack_base));

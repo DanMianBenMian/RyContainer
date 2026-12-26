@@ -39,6 +39,7 @@ enum {
     RY_VFS_F_WRITE = 1u << 1,
     RY_VFS_F_CREATE = 1u << 2,
     RY_VFS_F_APPEND = 1u << 3,
+    RY_VFS_F_TRUNC  = 1u << 4,
 };
 
 typedef struct {
