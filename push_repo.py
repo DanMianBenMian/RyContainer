@@ -128,13 +128,13 @@ def main():
     new_tree = api(f'/repos/{REPO}/git/trees', 'POST',
                    {'base_tree': base_tree, 'tree': tree})
     commit = api(f'/repos/{REPO}/git/commits', 'POST', {
-        'message': 'ui: native desktop with right-edge Home key; reliable IPA import submit\n\n'
-                   '- DocPicker import mode asCopy:true + exact .ipa UTI + deferred session release\n'
-                   '- remove IPSW kernel extraction option\n'
-                   '- native DesktopView with app icon grid and live telemetry\n'
-                   '- right-edge FloatingHomeKey: bar -> button, tap minimize, double tap kill,\n'
-                   '  long press ring progress + X to stop kernel\n'
-                   '- engine task state: launchFromDesktop/minimizeTask/killTask/stopKernelSession\n',
+        'message': 'ui: opaque desktop, ergonomic Home key, boot gate; RyConsole DocPicker\n\n'
+                   '- DocPicker restored to RyConsole proven [.item] + asCopy:true (custom UTI\n'
+                   '  made .ipa non-selectable), multi-select + extension validation in caller\n'
+                   '- opaque normal desktop wallpaper, no top bar, no translucent overlay\n'
+                   '- right-edge white bar with 72x160 hit area, tap expands 96x96 button,\n'
+                   '  tap empty desktop collapses, long press ring+X stops kernel\n'
+                   '- ry_engine_boot_ready(): enter desktop only after kernel boot settles\n',
         'tree': new_tree['sha'],
         'parents': [base_sha],
     })

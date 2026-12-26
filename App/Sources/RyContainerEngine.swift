@@ -234,6 +234,11 @@ final class RyContainerEngine: ObservableObject {
         maxInsns = live.max_insns
         currentPC = live.pc
         liveStage = live.stage
+        // Enter the native desktop only after kernel boot has settled.
+        if running && !desktopActive && live.stage == 1 && ry_engine_boot_ready() != 0 {
+            desktopActive = true
+            RyLog.log("desktop", "kernel boot settled at insns=\(live.insns), entering desktop")
+        }
     }
 
     private func ensureKernel() -> Bool {
@@ -249,7 +254,7 @@ final class RyContainerEngine: ObservableObject {
         let e = epoch
         running = true
         activeApp = nil
-        desktopActive = true
+        desktopActive = false
         activeTaskID = nil
         minimizedTaskID = nil
         stageText = "启动内核…"

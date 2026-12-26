@@ -35,6 +35,12 @@ struct AppMenuView: View {
                                 var ok = 0
                                 var firstErr: String?
                                 for url in urls {
+                                    guard url.pathExtension.lowercased() == "ipa" else {
+                                        if firstErr == nil {
+                                            firstErr = "\(url.lastPathComponent)：不是 .ipa 文件"
+                                        }
+                                        continue
+                                    }
                                     switch data.importIPA(from: url) {
                                     case .success:
                                         ok += 1
@@ -53,7 +59,6 @@ struct AppMenuView: View {
                                     statusMessage = "已导入 \(ok) 个 IPA"
                                 }
                             case .failure(let err):
-                                if case DocPicker.PickerError.cancelled = err { return }
                                 statusIsError = true
                                 statusMessage = "选取失败：\(err.localizedDescription)"
                             }

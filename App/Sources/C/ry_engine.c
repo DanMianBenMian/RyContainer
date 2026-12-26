@@ -41,6 +41,7 @@ static volatile int g_stop_requested;
 /* Aligned 64-bit stores/loads are atomic on arm64 and x86_64; these are display
  * counters only, so a torn sample is harmless. */
 static volatile uint64_t g_live_insns, g_live_max, g_live_pc, g_live_stage;
+static volatile int g_boot_ready;
 static uint64_t g_kernel_entry;
 static uint64_t g_kernel_len;
 static int g_kernel_segs;
@@ -70,6 +71,25 @@ static int engine_progress(uint64_t insns, uint64_t max_insns, uint64_t pc, void
     g_live_insns = insns;
     g_live_max = max_insns;
     g_live_pc = pc;
+
+    /* Early boot is done once the kernel has executed past initial CPU/MMU
+     * setup and its PC 采样 has settled (yield/idle spin), or after a generous
+     * instruction budget. Host enters the native desktop only after this. */
+    if (g_live_stage == RY_STAGE_KERNEL && !g_boot_ready && g_interp) {
+        uint32_t n = g_interp->pc_sample_count;
+        int settled = 0;
+        if (n >= 8 && insns >= 2000000) {
+            uint64_t last = g_interp->pc_samples[n - 1];
+            settled = 1;
+            for (uint32_t i = n - 7; i < n; i++) {
+                if (g_interp->pc_samples[i] != last) { settled = 0; break; }
+            }
+        }
+        if (settled || insns >= 20000000) {
+            g_boot_ready = 1;
+        }
+    }
+
     if (g_stop_requested) return 1;
     if (g_progress_cb && g_progress_cb(insns, max_insns, pc, g_progress_ctx)) {
         g_stop_requested = 1;
@@ -77,6 +97,8 @@ static int engine_progress(uint64_t insns, uint64_t max_insns, uint64_t pc, void
     }
     return 0;
 }
+
+int ry_engine_boot_ready(void) { return g_boot_ready; }
 
 void ry_engine_live(RyEngineLive *out) {
     if (!out) return;
@@ -103,6 +125,7 @@ int ry_engine_init(uint64_t ram_bytes, int backend, RyEngineStatus *out) {
     if (out) memset(out, 0, sizeof(*out));
     if (g_ready) {
         g_stop_requested = 0;
+    g_boot_ready = 0;
         if (out) {
             out->ok = 1;
             out->ram_bytes = g_ram_bytes;
@@ -112,6 +135,7 @@ int ry_engine_init(uint64_t ram_bytes, int backend, RyEngineStatus *out) {
         return 0;
     }
     g_stop_requested = 0;
+    g_boot_ready = 0;
 
 #if RY_HAVE_JIT
     if (backend == RY_BACKEND_JIT) {
@@ -346,6 +370,7 @@ void ry_engine_shutdown(void) {
     g_live_max = 0;
     g_live_pc = 0;
     g_stop_requested = 0;
+    g_boot_ready = 0;
 }
 
 int ry_engine_backend(void) { return g_backend; }
