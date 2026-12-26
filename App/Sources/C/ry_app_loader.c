@@ -192,10 +192,16 @@ static const SegmentCommand64 *seg_for_fileoff(const SegmentCommand64 *segs, int
     return NULL;
 }
 
-/* Applies dyld chained fixups (formats 4 and 5: DYLD_CHAINED_PTR_64 and
- * _64_OFFSET). Other formats (arm64e PAC chains) are counted as unsupported
- * rather than guessed at. Bind pointers are left zero and counted so the
- * caller can report the exact number of unresolved dyld symbols. */
+/* Applies dyld chained fixups using Apple's bit layouts (fixup-chains.h):
+ *
+ *   DYLD_CHAINED_PTR_64 (2) / _64_OFFSET (6), stride 4:
+ *     rebase: target:36 | high8:8 | reserved:7 | next:12 | bind:1
+ *     bind:   ordinal:24 | addend:8 | reserved:19 | next:12 | bind:1
+ *   DYLD_CHAINED_PTR_ARM64E (1), stride 8:
+ *     target:24 | high8:8 | next:12 | bind:1 | auth:1 | order:2 | ...
+ *
+ * Bind / authenticated pointers are left zero and counted so the caller can
+ * report exactly how many dyld symbols remain unresolved. */
 static void apply_app_fixups(const uint8_t *data, uint64_t len,
                              const SegmentCommand64 *segs, int seg_count,
                              uint64_t fixoff, uint64_t fixsize,
@@ -220,10 +226,11 @@ static void apply_app_fixups(const uint8_t *data, uint64_t len,
         uint16_t page_count = rd16(seg + 20);
         if (!page_size || page_count > 4096 ||
             starts_off + sio + 22 + 2 * (uint64_t)page_count > fixsize) continue;
-        if (fmt != 4 && fmt != 5) {
+        if (fmt != 1 && fmt != 2 && fmt != 6) {
             info->chained_unsupported += page_count;
             continue;
         }
+        uint32_t stride = (fmt == 1) ? 8 : 4;
         const SegmentCommand64 *owner = seg_for_fileoff(segs, seg_count, seg_off);
 
         for (uint32_t p = 0; p < page_count; p++) {
@@ -233,26 +240,37 @@ static void apply_app_fixups(const uint8_t *data, uint64_t len,
             for (uint32_t guard = 0; guard < 65536; guard++) {
                 if (fo + 8 > len) break;
                 uint64_t w = rd64(data + fo);
-                /* DYLD_CHAINED_PTR_64 / _64_OFFSET:
-                 * target:32 | next:12 | bind:1 | reserved:19 */
-                uint32_t bind = (uint32_t)((w >> 44) & 1u);
-                uint32_t next = (uint32_t)((w >> 32) & 0xfffu);
-                uint64_t target = w & 0xffffffffull;
+                uint64_t bind, next, target, guest = 0;
+                if (fmt == 1) {
+                    /* DYLD_CHAINED_PTR_ARM64E */
+                    bind = (w >> 44) & 1u;
+                    next = (w >> 32) & 0xfffu;
+                    target = (w & 0xffffffull) | (((w >> 24) & 0xffull) << 56);
+                    if (!bind)
+                        guest = load_base + (target - info->text_vmaddr);
+                } else {
+                    /* DYLD_CHAINED_PTR_64 / DYLD_CHAINED_PTR_64_OFFSET */
+                    bind = w >> 63;
+                    next = (w >> 51) & 0xfffu;
+                    target = (w & 0xfffffffffull) | (((w >> 36) & 0xffull) << 56);
+                    if (!bind)
+                        guest = (fmt == 6) ? (load_base + target)
+                                           : (load_base + (target - info->text_vmaddr));
+                }
                 info->chained_pointers++;
-                if (bind) {
+                if (bind || ((fmt == 1) && ((w >> 45) & 1u))) {
                     info->chained_binds++;
                 } else {
-                    uint64_t guest = (fmt == 5) ? (load_base + target)
-                                                : (load_base + (target - info->text_vmaddr));
                     uint64_t va = owner ? (owner->vmaddr + (fo - owner->fileoff) + slide)
                                         : (load_base + fo);
                     /* Guest EL0 addresses are identity-mapped into flat RAM
                      * while the minimal host's MMU is off. */
-                    if (va + 8 <= ram_size)
+                    if (va + 8 <= ram_size) {
                         memcpy(ram + va, &guest, 8);
+                    }
                 }
                 if (!next) break;
-                fo += (uint64_t)next * 4;
+                fo += next * stride;
             }
         }
     }

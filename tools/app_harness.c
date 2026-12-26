@@ -138,7 +138,7 @@ int main(void) {
     check(strcmp(exec, "Mini") == 0, "CFBundleExecutable from Info.plist == Mini");
     check(info.valid && info.filetype == 2 && info.cpu_type == 0x0100000c, "arm64 MH_EXECUTE");
     check(info.dylib_count == 1 && strstr(info.dylibs[0], "libSystem") != NULL, "dylib list parsed");
-    check(info.has_chained_fixups && info.chained_format == 4, "chained fixups format 4");
+    check(info.has_chained_fixups && info.chained_format == 6, "chained fixups format 6");
 
     RyEngineStatus st;
     int irc = ry_engine_init(1536ull * 1024 * 1024, RY_BACKEND_INTERP, &st);

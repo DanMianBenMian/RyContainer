@@ -128,12 +128,12 @@ def main():
     new_tree = api(f'/repos/{REPO}/git/trees', 'POST',
                    {'base_tree': base_tree, 'tree': tree})
     commit = api(f'/repos/{REPO}/git/commits', 'POST', {
-        'message': 'feat: real IPA execution, GitHub kernel fetch, live insn telemetry\n\n'
+        'message': 'fix: Apple dyld chained fixup bit layout (formats 1/2/6)\n\n'
                    '- bootkc hosted on GitHub Release kernel-27b2 with first-launch prompt\n'
                    '- live executed instruction count / PC / MIPS in native UI\n'
                    '- self-contained ZIP reader + arm64 MH_EXECUTE EL0 loader + chained fixups\n'
                    '- minimal EL0 host ABI (write/fb/VFS/exit) bound to GuestData\n'
-                   '- local Windows harness 22/22 PASS incl. real RyBox.ipa inspection',
+                   '- local Windows harness 22/22 PASS incl. real RyBox.ipa (81 fixups)',
         'tree': new_tree['sha'],
         'parents': [base_sha],
     })
