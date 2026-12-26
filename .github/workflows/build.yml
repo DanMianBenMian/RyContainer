@@ -58,12 +58,6 @@ jobs:
               echo "WARN: $f not present"
             fi
           done
-          # Compact RYEH0001 export index of all 27b2 DSC symbols (4.53M).
-          if [ ! -f "$APP/Assets/dsc_exports.hash.z" ]; then
-            curl -fsSL --retry 3 \
-              "https://github.com/DanMianBenMian/RyContainer/releases/download/dsc-symbols-27b2/dsc_exports.hash.z" \
-              -o "$APP/Assets/dsc_exports.hash.z" || echo "WARN: dsc_exports.hash.z unavailable"
-          fi
           ls -lh "$APP/Assets/"
 
       - name: Ad-hoc sign and package IPA
@@ -88,13 +82,3 @@ jobs:
             App/RyContainer.ipa
             App/build.log
 
-      - name: Publish IPA to Release (fast mirror)
-        working-directory: App
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -eo pipefail
-          gh release view rycontainer-builds >/dev/null 2>&1 || \
-            gh release create rycontainer-builds --title "RyContainer builds" --notes "Latest RyContainer IPA"
-          gh release upload rycontainer-builds RyContainer.ipa --clobber
-          ls -lh RyContainer.ipa

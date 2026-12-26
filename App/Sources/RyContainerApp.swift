@@ -22,6 +22,7 @@ struct RyContainerApp: App {
 struct RootView: View {
     @ObservedObject private var engine = RyContainerEngine.shared
     @ObservedObject private var kernel = KernelAssetManager.shared
+    @ObservedObject private var dsc = DscAssetManager.shared
     @State private var selection: Tab = .app
     @State private var showConsole = false
 
@@ -60,8 +61,12 @@ struct RootView: View {
         .animation(.easeOut(duration: 0.25), value: engine.running)
         .sheet(isPresented: $showConsole) { ConsoleSheet() }
         .sheet(isPresented: $kernel.showPrompt) { KernelDownloadSheet() }
+        .sheet(isPresented: $dsc.showPrompt) { DscDownloadSheet() }
         .environmentObject(kernel)
         .environment(\.openConsole, OpenConsoleAction { showConsole = true })
+        .onAppear {
+            _ = DscAssetManager.shared.requestIfNeeded()
+        }
     }
 
     private var liveCapsule: some View {

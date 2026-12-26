@@ -4,6 +4,7 @@ import SwiftUI
 struct SettingView: View {
     @ObservedObject private var server = DevServer.shared
     @ObservedObject private var kernel = KernelAssetManager.shared
+    @ObservedObject private var dsc = DscAssetManager.shared
     @Environment(\.openConsole) private var openConsole
     @State private var bootGateText = "50000000"
     @State private var copied = false
@@ -90,6 +91,54 @@ struct SettingView: View {
                     .controlSize(.small)
                 }
 
+                Section("系统框架与符号（DSC）") {
+                    HStack {
+                        Text("DSC 子缓存")
+                        Spacer()
+                        Text("\(dsc.subcacheCount) 个文件")
+                            .font(.caption.monospaced())
+                            .foregroundStyle(dsc.subcacheCount >= 70 ? Theme.ok : .secondary)
+                    }
+                    HStack {
+                        Text("导出符号索引")
+                        Spacer()
+                        Text(dsc.ready ? "已就绪（453 万）" : "未下载")
+                            .font(.caption)
+                            .foregroundStyle(dsc.ready ? Theme.ok : Theme.danger)
+                    }
+                    if dsc.downloading {
+                        VStack(alignment: .leading, spacing: 4) {
+                            ProgressView(value: Double(dsc.received),
+                                         total: Double(max(1, dsc.total)))
+                            HStack {
+                                Text("\(dsc.received / 1024 / 1024) / \(dsc.total / 1024 / 1024) MiB")
+                                    .font(.caption2.monospacedDigit())
+                                Spacer()
+                                Text(dsc.speedText)
+                                    .font(.caption2.monospacedDigit())
+                            }
+                            .foregroundStyle(.secondary)
+                        }
+                        Button("取消下载") { dsc.cancel() }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                    } else if !dsc.ready {
+                        Button {
+                            dsc.download()
+                        } label: {
+                            Label("从 GitHub 下载符号索引（48 MiB）", systemImage: "arrow.down.circle")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                    if let err = dsc.errorText {
+                        Text(err).font(.caption).foregroundStyle(Theme.danger)
+                    }
+                    Text("大文件不打包进 IPA：将 27b2 的 dyld_shared_cache_arm64e* 子缓存（约 5.2 GB）复制到「文件 → 我的 iPad → RyContainer → DSC」，再下载符号索引。")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+
                 Section("状态") {
                     HStack {
                         Text("内核文件")
@@ -114,6 +163,11 @@ struct SettingView: View {
             }
             .navigationTitle("Setting")
         }
-        .onAppear { bootGateText = String(ry_engine_get_boot_gate()) }
+        .onAppear {
+            bootGateText = String(ry_engine_get_boot_gate())
+            kernel.check()
+            dsc.check()
+            dsc.refreshSubcacheCount()
+        }
     }
 }

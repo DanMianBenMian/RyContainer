@@ -96,14 +96,10 @@ enum RyDscHost {
         RyLog.log("dsc", "attached \(opened.count) subcaches, \(ry_engine_dsc_images()) images")
 
         // Load the compact exported-symbol hash table (all 4.53M DSC exports).
-        let candidates = [
-            dscDir.appendingPathComponent("dsc_exports.hash.z"),
-            Bundle.main.url(forResource: "dsc_exports.hash", withExtension: "z",
-                            subdirectory: "Assets"),
-            Bundle.main.url(forResource: "dsc_exports.hash", withExtension: "z")
-        ].compactMap { $0 }
-        guard let zurl = candidates.first(where: { fm.fileExists(atPath: $0.path) }) else {
-            RyLog.log("dsc", "dsc_exports.hash.z missing; binds will fall back to host thunks",
+        // Large assets are never bundled in the IPA; download from Setting.
+        let zurl = dscDir.appendingPathComponent("dsc_exports.hash.z")
+        guard fm.fileExists(atPath: zurl.path) else {
+            RyLog.log("dsc", "dsc_exports.hash.z missing; download it in Setting",
                       level: .error)
             return
         }

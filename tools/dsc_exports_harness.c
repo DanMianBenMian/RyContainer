@@ -102,6 +102,28 @@ int main(int argc, char **argv) {
         printf("    %3u  %s\n", i, app.thunks[i].name);
     }
 
+    /* SpringBoard.app/SpringBoard (139 KiB launcher) bind check. */
+    {
+        uint64_t sblen = 0;
+        uint8_t *sb = read_all("SpringBoard", &sblen);
+        if (sb) {
+            RyAppLoad sapp;
+            memset(&sapp, 0, sizeof(sapp));
+            sapp.thunks = thunks;
+            sapp.thunk_cap = RY_THUNK_MAX;
+            sapp.thunk_count = 0;
+            sapp.symbol_resolver = dsc_resolver;
+            char sdiag[512] = {0};
+            int src = ry_app_load(sb, sblen, ram, 1536ull * 1024 * 1024,
+                                  0x20000000ull, &sapp, sdiag, sizeof(sdiag));
+            printf("SPRINGBOARD rc=%d fixups=%d unsupported=%d DSC=%u thunks=%u\n",
+                   src, sapp.fixups, sapp.unsupported_fixups,
+                   sapp.dsc_resolved, sapp.thunk_count);
+            printf("  diag=%s\n", sdiag);
+            free(sb);
+        }
+    }
+
     ry_dsc_exports_free(&g_dsc);
     free(thunks);
     free(ram);
