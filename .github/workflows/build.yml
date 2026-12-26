@@ -18,7 +18,11 @@ jobs:
           fetch-depth: 0
 
       - name: Install xcodegen
-        run: brew install xcodegen
+        run: |
+          set -eo pipefail
+          curl -fsSL https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip -o /tmp/xcodegen.zip
+          unzip -q /tmp/xcodegen.zip -d /usr/local/bin
+          xcodegen --version
 
       - name: Generate Xcode project
         working-directory: App
