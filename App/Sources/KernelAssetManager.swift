@@ -20,6 +20,7 @@ final class KernelAssetManager: NSObject, ObservableObject, URLSessionDownloadDe
     @Published private(set) var ready = false
 
     var kernelURLFile: URL { RyLog.documentsURL.appendingPathComponent("bootkc") }
+    private var stagingURLFile: URL { RyLog.documentsURL.appendingPathComponent("bootkc.staging") }
 
     private var session: URLSession!
     private var task: URLSessionDownloadTask?
@@ -63,6 +64,7 @@ final class KernelAssetManager: NSObject, ObservableObject, URLSessionDownloadDe
         total = Int64(Self.expectedBytes)
         startedAt = Date()
         task?.cancel()
+        try? FileManager.default.removeItem(at: stagingURLFile)
         task = session.downloadTask(with: URL(string: Self.kernelURL)!)
         task?.resume()
         RyLog.log("kernel", "downloading bootkc from \(Self.kernelURL)")
@@ -125,9 +127,27 @@ final class KernelAssetManager: NSObject, ObservableObject, URLSessionDownloadDe
 
     nonisolated func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
                                 didFinishDownloadingTo location: URL) {
-        Task { @MainActor in
-            self.finishDownload(at: location)
+        // URLSession deletes `location` as soon as this delegate returns.
+        // Copy it SYNCHRONOUSLY here — hopping through Task { @MainActor }
+        // first made the temp file disappear before we could read it, producing
+        // "读取下载文件失败" after the progress bar completed.
+        let staged = RyLog.documentsURL.appendingPathComponent("bootkc.staging")
+        let fm = FileManager.default
+        var ok = false
+        do {
+            if fm.fileExists(atPath: staged.path) { try fm.removeItem(at: staged) }
+            try fm.copyItem(at: location, to: staged)
+            ok = true
+        } catch {
+            RyLog.log("kernel", "stage download failed: \(error)", level: .error)
+            let msg = "读取下载文件失败：\(error.localizedDescription)"
+            Task { @MainActor in
+                self.downloading = false
+                self.errorText = msg
+            }
+            return
         }
+        Task { @MainActor in self.finishDownload(at: staged) }
     }
 
     nonisolated func urlSession(_ session: URLSession, task: URLSessionTask,
@@ -136,43 +156,67 @@ final class KernelAssetManager: NSObject, ObservableObject, URLSessionDownloadDe
             if let error {
                 self.downloading = false
                 self.errorText = "下载失败：\(error.localizedDescription)"
+                try? FileManager.default.removeItem(at: self.stagingURLFile)
                 RyLog.log("kernel", "bootkc download failed: \(error)", level: .error)
             }
         }
     }
 
-    private func finishDownload(at location: URL) {
+    /// Streams SHA-256 from disk so a 66 MiB kernel never needs a full in-memory
+    /// Data buffer (which can fail under memory pressure on iPad).
+    private nonisolated func sha256File(_ url: URL) -> String? {
+        guard let handle = FileHandle(forReadingAtPath: url.path) else { return nil }
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        while true {
+            guard let chunk = try? handle.read(upToCount: 1 << 20), !chunk.isEmpty else { break }
+            hasher.update(data: chunk)
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func finishDownload(at staged: URL) {
         defer { downloading = false }
-        guard let data = try? Data(contentsOf: location) else {
+        let fm = FileManager.default
+        guard let attrs = try? fm.attributesOfItem(atPath: staged.path),
+              let size = (attrs[.size] as? NSNumber)?.uint64Value, size > 0 else {
             errorText = "读取下载文件失败"
+            try? fm.removeItem(at: staged)
             return
         }
-        let size = UInt64(data.count)
+        RyLog.log("kernel", "staged \(size) bytes, verifying")
         if Self.expectedBytes != 0 && size != Self.expectedBytes {
             errorText = "内核大小不符：\(size) / \(Self.expectedBytes) 字节"
+            try? fm.removeItem(at: staged)
             return
         }
         if !Self.expectedSHA256.isEmpty {
-            let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-            if digest.lowercased() != Self.expectedSHA256.lowercased() {
+            guard let digest = sha256File(staged) else {
+                errorText = "计算 SHA-256 失败"
+                try? fm.removeItem(at: staged)
+                return
+            }
+            if digest != Self.expectedSHA256.lowercased() {
                 errorText = "SHA-256 校验失败"
                 RyLog.log("kernel", "sha256 mismatch \(digest)", level: .error)
+                try? fm.removeItem(at: staged)
                 return
             }
         }
         let dst = kernelURLFile
-        try? FileManager.default.removeItem(at: dst)
+        try? fm.removeItem(at: dst)
         do {
-            try data.write(to: dst, options: .atomic)
+            try fm.moveItem(at: staged, to: dst)
         } catch {
             errorText = "写入 Documents/bootkc 失败：\(error.localizedDescription)"
             return
         }
         ready = true
         showPrompt = false
+        errorText = nil
         received = Int64(size)
         total = Int64(size)
-        RyLog.log("kernel", "bootkc ready: \(size) bytes, sha256=\(SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined())")
+        RyLog.log("kernel", "bootkc ready: \(size) bytes, sha256=\(Self.expectedSHA256)")
         onFinish?()
         onFinish = nil
     }

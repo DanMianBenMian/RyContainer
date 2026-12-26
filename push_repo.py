@@ -128,11 +128,13 @@ def main():
     new_tree = api(f'/repos/{REPO}/git/trees', 'POST',
                    {'base_tree': base_tree, 'tree': tree})
     commit = api(f'/repos/{REPO}/git/commits', 'POST', {
-        'message': 'fix: run interpreter off main actor; harden multi-select DocPicker\n\n'
+        'message': 'fix: main-actor freeze, DocPicker multi-select, kernel download staging\n\n'
                    '- RyEngineHost worker on dedicated OS thread; UI/delegates never blocked\n'
                    '- DocPicker retains picker+delegate session; exact ObjC selectors; .formSheet\n'
                    '- multi-select IPA import; logs every presentation/callback to RyLog\n'
-                   '- Info.plist NSDocumentPickerUsageDescription\n',
+                   '- Info.plist NSDocumentPickerUsageDescription\n'
+                   '- copy URLSession temp file synchronously before delegate returns\n'
+                   '- streaming SHA-256 verification (no 66 MiB Data buffer)\n',
         'tree': new_tree['sha'],
         'parents': [base_sha],
     })
