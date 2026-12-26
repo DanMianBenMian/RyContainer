@@ -66,6 +66,10 @@ void ry_engine_live(RyEngineLive *out);
 /* 1 once the kernel has passed early boot and settled (stable PC / insns
  * threshold). The host uses this to enter the native desktop only after boot. */
 int ry_engine_boot_ready(void);
+/* Runtime-tunable boot gate (default 50,000,000 insns). Used by the LAN
+ * developer server so the threshold can be changed without rebuilding. */
+void ry_engine_set_boot_gate(uint64_t insns);
+uint64_t ry_engine_get_boot_gate(void);
 /* Progress callback may return non-zero to stop the guest. max_insns == 0
  * passed to boot/run means unlimited execution until exit or stop. */
 void ry_engine_set_progress(int (*cb)(uint64_t insns, uint64_t max_insns,

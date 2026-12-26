@@ -128,12 +128,13 @@ def main():
     new_tree = api(f'/repos/{REPO}/git/trees', 'POST',
                    {'base_tree': base_tree, 'tree': tree})
     commit = api(f'/repos/{REPO}/git/commits', 'POST', {
-        'message': 'fix: real IPA binary plist + fat64 Mach-O, extract real App icons (Swift fix)\n\n'
-                   '- add minimal bplist00 parser for CFBundleExecutable / CFBundleDisplayName\n'
-                   '- fix FAT_MAGIC_64 magic (0xbfbafeca LE) + 64-bit fat_arch slice selection\n'
-                   '- raise max executable size to 1 GiB, detailed magic diagnostic\n'
-                   '- extract best AppIcon PNG (incl. Apple CgBI PNGs + Assets.car fallback)\n'
-                   '- GuestData stores Icon.png and real display name; AppIconView in list & desktop\n',
+        'message': 'feat: Setting tab + LAN developer console; fix arm64e chained fixups\n\n'
+                   '- add Setting tab after File: toggle LAN debug server on TCP 8089\n'
+                   '- built-in HTML dashboard + JSON API: kernel start/stop, raw logs, app launch,\n'
+                   '  runtime boot gate, engine source workspace upload/edit\n'
+                   '- fix DYLD_CHAINED_PTR_ARM64E/USERLAND/USERLAND24 bit layout (auth=63,bind=62,next=11)\n'
+                   '- strip PAC bits from EL0 branch targets; runtime-tunable boot gate\n'
+                   '- local regression 39/39 PASS (incl. arm64e fixups fixture)\n',
         'tree': new_tree['sha'],
         'parents': [base_sha],
     })

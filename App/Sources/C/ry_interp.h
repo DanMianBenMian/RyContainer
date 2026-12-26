@@ -87,6 +87,8 @@ typedef struct RyInterp {
 
     /* Cooperative stop request from the host UI thread. */
     volatile int stop_requested;
+    /* Strip arm64e PAC signature bits from EL0 branch targets (no PAC keys). */
+    int pac_strip;
 } RyInterp;
 #define RY_PC_SAMPLE_EVERY 131072u
 #define RY_PROGRESS_EVERY  65536u

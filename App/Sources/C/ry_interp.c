@@ -115,6 +115,10 @@ static uint64_t nzcv_addsub(uint64_t a, uint64_t b, uint64_t r, int is64, int is
 
 int ry_interp_step(RyInterp *in) {
     RyCpu *cpu = &in->cpu;
+    /* arm64e EL0 pointers can carry PAC signature bits in bits 48..63; our
+     * fake hardware has no PAC keys, so strip them before fetching. */
+    if (in->pac_strip && cpu->el == 0)
+        cpu->pc &= 0x0000ffffffffffffull;
     if (cpu->pc + 4 > in->mem_size) return RY_ERR_PC;
 
     uint32_t insn;

@@ -42,6 +42,7 @@ static volatile int g_stop_requested;
  * counters only, so a torn sample is harmless. */
 static volatile uint64_t g_live_insns, g_live_max, g_live_pc, g_live_stage;
 static volatile int g_boot_ready;
+static uint64_t g_boot_gate = 50000000ull;
 static uint64_t g_kernel_entry;
 static uint64_t g_kernel_len;
 static int g_kernel_segs;
@@ -80,7 +81,7 @@ static int engine_progress(uint64_t insns, uint64_t max_insns, uint64_t pc, void
     if (g_live_stage == RY_STAGE_KERNEL && !g_boot_ready && g_interp) {
         uint32_t n = g_interp->pc_sample_count;
         int settled = 0;
-        if (n >= 8 && insns >= 50000000) {
+        if (n >= 8 && insns >= g_boot_gate) {
             uint64_t last = g_interp->pc_samples[n - 1];
             settled = 1;
             for (uint32_t i = n - 7; i < n; i++) {
@@ -99,6 +100,8 @@ static int engine_progress(uint64_t insns, uint64_t max_insns, uint64_t pc, void
 }
 
 int ry_engine_boot_ready(void) { return g_boot_ready; }
+void ry_engine_set_boot_gate(uint64_t insns) { g_boot_gate = insns; }
+uint64_t ry_engine_get_boot_gate(void) { return g_boot_gate; }
 
 void ry_engine_live(RyEngineLive *out) {
     if (!out) return;
@@ -580,6 +583,7 @@ int ry_engine_run_ipa(const uint8_t *ipa, uint64_t len, uint64_t max_insns,
     }
 
     ry_interp_reset(g_interp, app.entry);
+    g_interp->pac_strip = 1;             /* arm64e user pointers */
     g_interp->cpu.el = 0;                /* EL0 user app */
     g_interp->cpu.currentel = 0;
     g_interp->cpu.sp = app.stack_top;

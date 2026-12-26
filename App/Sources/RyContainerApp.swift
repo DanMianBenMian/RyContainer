@@ -25,7 +25,7 @@ struct RootView: View {
     @State private var selection: Tab = .app
     @State private var showConsole = false
 
-    enum Tab: Hashable { case app, file }
+    enum Tab: Hashable { case app, file, setting }
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -36,6 +36,9 @@ struct RootView: View {
                 FileMenuView()
                     .tabItem { Label("File", systemImage: "folder") }
                     .tag(Tab.file)
+                SettingView()
+                    .tabItem { Label("Setting", systemImage: "gearshape") }
+                    .tag(Tab.setting)
             }
 
             if engine.running {

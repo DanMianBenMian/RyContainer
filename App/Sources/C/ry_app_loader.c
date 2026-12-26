@@ -220,8 +220,10 @@ static const SegmentCommand64 *seg_for_fileoff(const SegmentCommand64 *segs, int
  *   DYLD_CHAINED_PTR_64 (2) / _64_OFFSET (6), stride 4:
  *     rebase: target:36 | high8:8 | reserved:7 | next:12 | bind:1
  *     bind:   ordinal:24 | addend:8 | reserved:19 | next:12 | bind:1
- *   DYLD_CHAINED_PTR_ARM64E (1), stride 8:
- *     target:24 | high8:8 | next:12 | bind:1 | auth:1 | order:2 | ...
+ *   DYLD_CHAINED_PTR_ARM64E (1) / _USERLAND (9) / _USERLAND24 (12), stride 8:
+ *     plain rebase: target:43 | high8:8 | next:11 | bind:0 | auth:0
+ *     auth  rebase: target:32 | diversity:16 | addrDiv:1 | key:2 | next:11 | bind:0 | auth:1
+ *     bind / auth bind: ordinal:16(24) | ... | next:11 | bind:1 | auth:0/1
  *
  * Bind / authenticated pointers are left zero and counted so the caller can
  * report exactly how many dyld symbols remain unresolved. */
@@ -249,11 +251,12 @@ static void apply_app_fixups(const uint8_t *data, uint64_t len,
         uint16_t page_count = rd16(seg + 20);
         if (!page_size || page_count > 4096 ||
             starts_off + sio + 22 + 2 * (uint64_t)page_count > fixsize) continue;
-        if (fmt != 1 && fmt != 2 && fmt != 6) {
+        if (fmt != 1 && fmt != 2 && fmt != 6 && fmt != 9 && fmt != 12) {
             info->chained_unsupported += page_count;
             continue;
         }
-        uint32_t stride = (fmt == 1) ? 8 : 4;
+        int arm64e = (fmt == 1 || fmt == 9 || fmt == 12);
+        uint32_t stride = arm64e ? 8 : 4;
         const SegmentCommand64 *owner = seg_for_fileoff(segs, seg_count, seg_off);
 
         for (uint32_t p = 0; p < page_count; p++) {
@@ -263,25 +266,36 @@ static void apply_app_fixups(const uint8_t *data, uint64_t len,
             for (uint32_t guard = 0; guard < 65536; guard++) {
                 if (fo + 8 > len) break;
                 uint64_t w = rd64(data + fo);
-                uint64_t bind, next, target, guest = 0;
-                if (fmt == 1) {
-                    /* DYLD_CHAINED_PTR_ARM64E */
-                    bind = (w >> 44) & 1u;
-                    next = (w >> 32) & 0xfffu;
-                    target = (w & 0xffffffull) | (((w >> 24) & 0xffull) << 56);
-                    if (!bind)
-                        guest = load_base + (target - info->text_vmaddr);
+                uint64_t next = 0, guest = 0;
+                int is_bind = 0, is_auth = 0;
+                if (arm64e) {
+                    /* fixup-chains.h: auth=63, bind=62, next=51..61 (11 bits) */
+                    is_auth = (int)((w >> 63) & 1u);
+                    is_bind = (int)((w >> 62) & 1u);
+                    next = (w >> 51) & 0x7ffu;
+                    if (!is_auth && !is_bind) {
+                        uint64_t target = (w & 0x7ffffffffffull) |
+                                          (((w >> 43) & 0xffull) << 56);
+                        guest = (fmt == 1) ? (load_base + (target - info->text_vmaddr))
+                                           : (load_base + target);
+                    } else if (is_auth && !is_bind) {
+                        /* dyld_chained_ptr_arm64e_auth_rebase.target is a
+                         * 32-bit runtimeOffset from the image base. */
+                        guest = load_base + (w & 0xffffffffull);
+                    }
                 } else {
-                    /* DYLD_CHAINED_PTR_64 / DYLD_CHAINED_PTR_64_OFFSET */
-                    bind = w >> 63;
+                    /* DYLD_CHAINED_PTR_64 / _64_OFFSET */
+                    is_bind = (int)(w >> 63);
                     next = (w >> 51) & 0xfffu;
-                    target = (w & 0xfffffffffull) | (((w >> 36) & 0xffull) << 56);
-                    if (!bind)
+                    if (!is_bind) {
+                        uint64_t target = (w & 0xfffffffffull) |
+                                          (((w >> 36) & 0xffull) << 56);
                         guest = (fmt == 6) ? (load_base + target)
                                            : (load_base + (target - info->text_vmaddr));
+                    }
                 }
                 info->chained_pointers++;
-                if (bind || ((fmt == 1) && ((w >> 45) & 1u))) {
+                if (is_bind || is_auth) {
                     info->chained_binds++;
                 } else {
                     uint64_t va = owner ? (owner->vmaddr + (fo - owner->fileoff) + slide)

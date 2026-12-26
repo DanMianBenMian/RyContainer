@@ -106,6 +106,7 @@ static int64_t host_write(void *ctx, const char *text, uint64_t len) {
     return (int64_t)len;
 }
 
+void ry_trace(const char *s) { puts_(s); putc_('\n'); }
 static int failures;
 static void check(int ok, const char *name) {
     puts_(ok ? "PASS " : "FAIL "); puts_(name); putc_('\n');
@@ -250,6 +251,23 @@ int main(void) {
                ((uint32_t)icon[18] << 8) | icon[19]) == 167,
               "fat64 best iPad icon 167x167 selected");
         free(icon);
+    }
+
+    /* arm64e chained fixups (format 9): plain rebase + auth rebase + bind. */
+    uint64_t a64_len = load_file("arm64e_fixups_test.ipa", g_ipa, sizeof(g_ipa));
+    check(a64_len > 0, "load arm64e_fixups_test.ipa");
+    if (a64_len > 0) {
+        RyAppInfo ai; char adiag[512], aexec[128];
+        memset(adiag, 0, sizeof(adiag)); memset(aexec, 0, sizeof(aexec));
+        puts_("CALL inspect arm64e\n");
+        int arc = ry_app_inspect_ipa(g_ipa, a64_len, &ai, aexec, sizeof(aexec), adiag, sizeof(adiag));
+        puts_("DONE inspect arm64e\n");
+        puts_("arm64e inspect rc="); dec(arc); puts_(" fmt="); dec(ai.chained_format);
+        puts_(" ptrs="); dec((long long)ai.chained_pointers);
+        puts_(" binds="); dec((long long)ai.chained_binds); putc_('\n');
+        check(arc == 0 && ai.chained_format == 9, "arm64e fixups format 9");
+        check(ai.chained_pointers == 3 && ai.chained_binds == 2,
+              "arm64e plain/auth rebase + bind decoded");
     }
 
     /* Sileo.ipa: many bundled images, must still pick the real AppIcon. */
