@@ -27,6 +27,7 @@
 #include "ry_devices.h"
 #include "ry_dsc.h"
 #include "ry_pager.h"
+#include "ry_ipa_frameworks.h"
 
 #if defined(__APPLE__)
 #include <sys/mman.h>
@@ -64,6 +65,7 @@ static uint64_t g_ram_bytes;
 
 /* dyld_shared_cache + demand paging state (static: RyDsc is ~2.2 MiB). */
 static RyDsc g_dsc;
+static RyIpaFrameworks g_ipa_fw;
 static RyPager g_pager;
 static uint8_t *g_page_bitmap;
 static uint32_t g_dsc_resolved;
@@ -305,9 +307,13 @@ int ry_engine_load_dsc_exports(const uint8_t *buf, uint32_t len) {
 
 static uint64_t engine_dsc_symbol_resolver(void *ctx, const char *name,
                                            const char *dylib, int32_t addend) {
-    (void)ctx; (void)dylib; (void)addend;
-    if ((!g_dsc.syms && !g_dsc.exports) || !name) return 0;
+    (void)ctx; (void)addend;
+    if (!name) return 0;
     uint64_t va = 0;
+    /* Bundled IPA frameworks first (e.g. ProtobufLite.framework), then the
+     * full iPadOS 27b2 dyld_shared_cache export table. */
+    if (ry_ipa_fw_resolve(&g_ipa_fw, name, dylib, &va)) return va;
+    if ((!g_dsc.syms && !g_dsc.exports)) return 0;
     return ry_dsc_symbol(&g_dsc, name, &va) ? va : 0;
 }
 
@@ -452,6 +458,8 @@ void ry_engine_shutdown(void) {
     if (g_machine) { hv_machine_free(g_machine); free(g_machine); g_machine = NULL; }
 #endif
     if (g_interp) { free(g_interp); g_interp = NULL; }
+    ry_ipa_fw_free(&g_ipa_fw);
+    ry_dsc_exports_free(&g_dsc);
     if (g_ram) { free(g_ram); g_ram = NULL; }
     ry_fb_shutdown();
     ry_dart_shutdown();
@@ -848,11 +856,19 @@ int ry_engine_run_ipa(const uint8_t *ipa, uint64_t len, uint64_t max_insns,
     memset(g_thunks, 0, sizeof(g_thunks));
     g_thunk_count = 0;
     g_guest_heap = 0x60000000ull;
+    ry_ipa_fw_free(&g_ipa_fw);
+    int fw_count = ry_ipa_fw_scan(&g_ipa_fw, ipa, len, 0x40000000ull);
+    if (fw_count > 0) {
+        char buf[128];
+        snprintf(buf, sizeof(buf), "dyld: bundled frameworks=%d exports=%u\n",
+                 fw_count, (unsigned)g_ipa_fw.sym_count);
+        engine_uart_text(buf);
+    }
     RyAppLoad app;
     memset(&app, 0, sizeof(app));
     app.thunks = g_thunks;
     app.thunk_cap = RY_THUNK_MAX;
-    if (g_dsc.syms || g_dsc.exports) {
+    if (g_dsc.syms || g_dsc.exports || g_ipa_fw.sym_count) {
         app.symbol_resolver = engine_dsc_symbol_resolver;
         app.symbol_resolver_ctx = NULL;
     }
@@ -864,12 +880,17 @@ int ry_engine_run_ipa(const uint8_t *ipa, uint64_t len, uint64_t max_insns,
         if (out) set_detail(out, "IPA 加载失败 rc=%d %s", rc, diag ? diag : "");
         return rc;
     }
+    for (uint32_t fi = 0; fi < g_ipa_fw.count; fi++) {
+        char fdiag[256] = {0};
+        (void)ry_ipa_fw_load(&g_ipa_fw, fi, g_ram, g_ram_bytes, &app,
+                             fdiag, sizeof(fdiag));
+    }
     g_dsc_resolved = app.dsc_resolved;
     {
-        char buf[128];
+        char buf[160];
         snprintf(buf, sizeof(buf), "dyld: DSC resolved=%u host thunks=%u symbols=%u\n",
                  (unsigned)g_dsc_resolved, (unsigned)app.thunk_count,
-                 (unsigned)(g_dsc.sym_count + g_dsc.export_count));
+                 (unsigned)(g_dsc.sym_count + g_dsc.export_count + g_ipa_fw.sym_count));
         engine_uart_text(buf);
     }
     /* Append executable name to the diagnostic line when space permits. */

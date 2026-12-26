@@ -9,13 +9,16 @@
 
 #include "ry_dsc.h"
 #include "ry_app_loader.h"
+#include "ry_ipa_frameworks.h"
 
 static RyDsc g_dsc;
+static RyIpaFrameworks g_fw;
 
 static uint64_t dsc_resolver(void *ctx, const char *name,
                              const char *dylib, int32_t addend) {
-    (void)ctx; (void)dylib; (void)addend;
+    (void)ctx; (void)addend;
     uint64_t va = 0;
+    if (ry_ipa_fw_resolve(&g_fw, name, dylib, &va)) return va;
     return ry_dsc_symbol(&g_dsc, name, &va) ? va : 0;
 }
 
@@ -69,6 +72,9 @@ int main(int argc, char **argv) {
     if (!ram) { printf("OOM ram\n"); return 4; }
     memset(ram, 0, 1536ull * 1024 * 1024);
 
+    int fw_count = ry_ipa_fw_scan(&g_fw, ipa, ipa_len, 0x40000000ull);
+    printf("BUNDLED FRAMEWORKS %d exports=%u\n", fw_count, g_fw.sym_count);
+
     RyDyldThunk *thunks = (RyDyldThunk *)calloc(RY_THUNK_MAX, sizeof(RyDyldThunk));
     RyAppLoad app;
     memset(&app, 0, sizeof(app));
@@ -84,6 +90,11 @@ int main(int argc, char **argv) {
     printf("  imports=%u format=%u symfmt=%u fixups=%d unsupported=%d\n",
            app.imports_count, app.imports_format, app.symbols_format,
            app.fixups, app.unsupported_fixups);
+    for (uint32_t fi = 0; fi < g_fw.count; fi++) {
+        char fdiag[256] = {0};
+        (void)ry_ipa_fw_load(&g_fw, fi, ram, 1536ull * 1024 * 1024, &app,
+                             fdiag, sizeof(fdiag));
+    }
     printf("  DSC resolved=%u host thunks=%u\n", app.dsc_resolved, app.thunk_count);
     printf("  diag=%s\n", diag);
     printf("  --- first 60 unresolved thunks ---\n");
