@@ -818,7 +818,7 @@ static int app_svc_handler(RyInterp *in, uint32_t imm, void *ctx) {
         return 0;
     }
     if (call == RY_APP_SVC_FB) {
-        ry_fb_fill((uint32_t)c->x[2]);
+        ry_fb_guest_fill((uint32_t)c->x[2]);
         c->x[0] = 0;
         return 0;
     }
@@ -995,4 +995,5 @@ const uint8_t *ry_engine_fb_pixels(void) { return ry_fb_pixels(); }
 unsigned ry_engine_fb_width(void)  { return RY_FB_WIDTH; }
 unsigned ry_engine_fb_height(void) { return RY_FB_HEIGHT; }
 int ry_engine_fb_is_test(void) { return ry_fb_is_test_pattern(); }
+int ry_engine_fb_guest_output(void) { return ry_fb_has_guest_output(); }
 void ry_engine_fb_redraw_test(void) { ry_fb_draw_test_pattern(); }

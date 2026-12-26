@@ -5,6 +5,7 @@ struct SettingView: View {
     @ObservedObject private var server = DevServer.shared
     @ObservedObject private var kernel = KernelAssetManager.shared
     @ObservedObject private var dsc = DscAssetManager.shared
+    @ObservedObject private var sub = DscSubcacheManager.shared
     @Environment(\.openConsole) private var openConsole
     @State private var bootGateText = "50000000"
     @State private var copied = false
@@ -134,7 +135,46 @@ struct SettingView: View {
                     if let err = dsc.errorText {
                         Text(err).font(.caption).foregroundStyle(Theme.danger)
                     }
-                    Text("大文件不打包进 IPA：将 27b2 的 dyld_shared_cache_arm64e* 子缓存（约 5.2 GB）复制到「文件 → 我的 iPad → RyContainer → DSC」，再下载符号索引。")
+
+                    Divider()
+
+                    HStack {
+                        Text("DSC 子缓存（5.2 GB）")
+                        Spacer()
+                        Text(sub.ready ? "已就绪（79 个）" : "\(sub.completedCount)/\(sub.totalCount > 0 ? sub.totalCount : 79) 个")
+                            .font(.caption.monospaced())
+                            .foregroundStyle(sub.ready ? Theme.ok : .secondary)
+                    }
+                    if sub.downloading {
+                        VStack(alignment: .leading, spacing: 4) {
+                            ProgressView(value: sub.itemSize > 0 ? Double(sub.received) / Double(sub.itemSize) : 0)
+                            HStack {
+                                Text(sub.progressText)
+                                Spacer()
+                                Text(sub.speedText)
+                            }
+                            .font(.caption2.monospacedDigit())
+                            Text(sub.currentName)
+                                .font(.caption2.monospaced())
+                                .lineLimit(1)
+                                .foregroundStyle(.secondary)
+                        }
+                        Button("取消下载（保留断点）") { sub.cancel() }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                    } else if !sub.ready {
+                        Button {
+                            sub.start()
+                        } label: {
+                            Label("从 GitHub 下载完整子缓存（4.9 GiB）", systemImage: "arrow.down.circle")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                    if let err = sub.errorText {
+                        Text(err).font(.caption).foregroundStyle(Theme.danger)
+                    }
+                    Text("大文件不打包进 IPA：内核、453 万导出符号索引与 79 个 DSC 子缓存均托管在 GitHub Release，下载到「文件 → 我的 iPad → RyContainer → DSC」，逐文件校验 SHA-256 后自动挂载。")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
@@ -168,6 +208,8 @@ struct SettingView: View {
             kernel.check()
             dsc.check()
             dsc.refreshSubcacheCount()
+            sub.refreshStatus()
+            Task { await sub.loadManifest() }
         }
     }
 }

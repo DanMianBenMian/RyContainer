@@ -66,6 +66,7 @@ struct RootView: View {
         .environment(\.openConsole, OpenConsoleAction { showConsole = true })
         .onAppear {
             _ = DscAssetManager.shared.requestIfNeeded()
+            Task { await DscSubcacheManager.shared.loadManifest() }
         }
     }
 

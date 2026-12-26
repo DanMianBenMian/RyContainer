@@ -10,10 +10,10 @@
  * It is deliberately NOT carved out of guest RAM: guest RAM size varies (1-3 GiB)
  * and the kernel loader writes segments into it, so a fixed offset would clash.
  *
- * The UI reads this buffer every frame and renders it as a CGImage. Right now a
- * deterministic test pattern is painted here to prove the readback -> render
- * chain works. Once the guest display driver runs, its writes will be routed
- * here through the MMU framebuffer window (ry_fb_window_*).
+ * The UI reads this buffer every frame and renders it as a CGImage. It starts
+ * opaque black (the real iOS pre-logo boot screen) and is only ever painted by
+ * guest writes via the MMU framebuffer window (ry_fb_window_*) or RY_APP_SVC_FB.
+ * The host never overlays a synthetic Apple logo.
  */
 #define RY_FB_WIDTH   1024u
 #define RY_FB_HEIGHT  768u
@@ -24,7 +24,7 @@
 extern "C" {
 #endif
 
-/* Allocate the buffer and paint the initial test pattern. Safe to call twice. */
+/* Allocate the buffer and clear it to opaque black. Safe to call twice. */
 int  ry_fb_init(void);
 void ry_fb_shutdown(void);
 
@@ -35,7 +35,9 @@ const uint8_t *ry_fb_pixels(void);
 void ry_fb_draw_test_pattern(void);   /* recognisable startup image */
 void ry_fb_clear(void);               /* solid black */
 void ry_fb_fill(uint32_t rgba);       /* solid RGBA8888 color */
-int  ry_fb_is_test_pattern(void);     /* 1 while no guest/driver wrote pixels */
+void ry_fb_guest_fill(uint32_t rgba); /* guest-origin fill, marks guest output */
+int  ry_fb_is_test_pattern(void);     /* 1 while showing the test pattern */
+int  ry_fb_has_guest_output(void);    /* 1 once guest wrote any framebuffer pixel */
 
 /* MMU framebuffer window: guest physical range reserved for the display.
  * Reads/writes in [RY_FB_WINDOW_BASE, +RY_FB_SIZE) map into the RGBA buffer. */

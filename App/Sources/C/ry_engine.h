@@ -114,7 +114,8 @@ const char *ry_engine_detail(const RyEngineStatus *s);
 const uint8_t *ry_engine_fb_pixels(void);
 unsigned       ry_engine_fb_width(void);
 unsigned       ry_engine_fb_height(void);
-int            ry_engine_fb_is_test(void);   /* 1 = still showing test pattern */
+int            ry_engine_fb_is_test(void);   /* 1 = showing test pattern */
+int            ry_engine_fb_guest_output(void); /* 1 = guest wrote framebuffer */
 void           ry_engine_fb_redraw_test(void);
 
 /* Attach the split dyld_shared_cache (5.23 GiB of system frameworks) to the

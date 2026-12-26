@@ -1,11 +1,11 @@
 /*
  * Guest framebuffer: a host RGBA8888 buffer the UI renders as the guest screen.
  *
- * No guest kernel exists yet, so this module paints a deterministic test image
- * (deep graphite field, cool-blue accent, a simple "booting" glyph) to prove
- * the pixel-readback path. When a display driver eventually writes to the
- * framebuffer MMU window, those bytes land in the same buffer and the UI picks
- * them up with no change.
+ * Initial state is opaque black, matching the real iOS boot screen before the
+ * kernel's display driver paints the Apple logo. The host never draws a fake
+ * logo: every pixel shown by BootScreenView / GuestScreenView comes from this
+ * buffer, which the guest writes via the MMU framebuffer window or RY_APP_SVC_FB.
+ * ry_fb_draw_test_pattern() remains available for explicit link diagnostics.
  */
 #include <stdint.h>
 #include <string.h>
@@ -14,6 +14,9 @@
 
 static uint8_t *g_fb;
 static int g_is_test;
+static int g_guest_wrote;
+static void put(int x, int y, uint8_t r, uint8_t g, uint8_t b);
+void ry_fb_fill(uint32_t rgba);
 
 static void put(int x, int y, uint8_t r, uint8_t g, uint8_t b) {
     if (x < 0 || y < 0 || x >= (int)RY_FB_WIDTH || y >= (int)RY_FB_HEIGHT) return;
@@ -31,7 +34,8 @@ static void fill_rect(int x0, int y0, int x1, int y1,
 int ry_fb_init(void) {
     if (!g_fb) g_fb = (uint8_t *)calloc(1, RY_FB_SIZE);
     if (!g_fb) return -1;
-    ry_fb_draw_test_pattern();
+    g_guest_wrote = 0;
+    ry_fb_fill(0xff000000u);          /* opaque black: real pre-logo boot screen */
     return 0;
 }
 
@@ -39,6 +43,7 @@ void ry_fb_shutdown(void) {
     free(g_fb);
     g_fb = NULL;
     g_is_test = 0;
+    g_guest_wrote = 0;
 }
 
 const uint8_t *ry_fb_pixels(void) { return g_fb; }
@@ -84,7 +89,13 @@ void ry_fb_fill(uint32_t rgba) {
     g_is_test = 0;
 }
 
+void ry_fb_guest_fill(uint32_t rgba) {
+    ry_fb_fill(rgba);
+    g_guest_wrote = 1;
+}
+
 int ry_fb_is_test_pattern(void) { return g_is_test; }
+int ry_fb_has_guest_output(void) { return g_guest_wrote; }
 
 /* A guest driver writing anywhere in the window clears the "still test" flag;
  * the store itself lands in the RGBA buffer at the corresponding offset. */
@@ -108,5 +119,6 @@ int ry_fb_window_write(uint64_t pa, unsigned size, uint64_t v) {
     if (!p) return 0;
     memcpy(p, &v, size > 8 ? 8 : size);
     g_is_test = 0;
+    g_guest_wrote = 1;
     return 1;
 }

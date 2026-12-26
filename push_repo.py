@@ -128,14 +128,14 @@ def main():
     new_tree = api(f'/repos/{REPO}/git/trees', 'POST',
                    {'base_tree': base_tree, 'tree': tree})
     commit = api(f'/repos/{REPO}/git/commits', 'POST', {
-        'message': 'feat: DSC + IPA frameworks (0 host thunks), slim IPA body only\n\n'
-                   '- RYEH0001 hash index: 4,533,244 DSC exported symbols (48 MiB)\n'
-                   '- large assets pulled from GitHub Release, not bundled in IPA\n'
-                   '- DscAssetManager + Setting download with SHA-256 verification\n'
-                   '- ry_ipa_frameworks: load 14 bundled frameworks + export tries\n'
-                   '- WeChat 600320 binds: 600283 DSC + 14 FW resolved, 0 host thunks\n'
-                   '- SpringBoard launcher: 1/1 bind resolved from DSC\n'
-                   '- local regression app_harness failures=0, kc_full 8M insns\n',
+        'message': 'feat: GitHub-hosted 5.2GB DSC subcaches + real guest framebuffer boot screen\n\n'
+                   '- upload_dsc_subcache.py publishes 79 split caches + SHA-256 manifest\n'
+                   '- DscSubcacheManager: resumable range download, streaming SHA-256,\n'
+                   '  auto re-attach to interpreter; Setting + download sheet UI\n'
+                   '- BootScreenView now maps ry_engine_fb_pixels() directly; no host Apple logo\n'
+                   '- guest framebuffer starts opaque black; guest-write flag distinguishes\n'
+                   '  real guest display output from pre-logo state\n'
+                   '- RYEH0001 4,533,244 exported symbols + 14 bundled IPA frameworks intact\n',
         'tree': new_tree['sha'],
         'parents': [base_sha],
     })

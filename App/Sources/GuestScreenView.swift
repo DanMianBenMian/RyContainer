@@ -2,14 +2,15 @@ import SwiftUI
 
 /// Renders the guest framebuffer as a live image.
 ///
-/// The pixels come from `ry_engine_fb_pixels()`, a host RGBA8888 buffer that the
-/// guest display driver writes into through the MMU framebuffer window. Right
-/// now it holds a test pattern so the readback -> render path is verifiable
-/// before any kernel runs. No Metal needed: a CGImage backed by the copied
-/// bytes is enough for a 1024x768 screen at interactive refresh.
+/// Every pixel comes from `ry_engine_fb_pixels()`: the guest display driver
+/// writes into that RGBA8888 buffer via the MMU framebuffer window or
+/// RY_APP_SVC_FB. The host draws no Apple logo and no synthetic boot screen.
+/// No Metal needed: a CGImage backed by the copied bytes is enough for a
+/// 1024x768 screen at interactive refresh.
 struct GuestScreenView: View {
+    var showTestBadge: Bool = true
     @State private var image: UIImage?
-    @State private var isTest = true
+    @State private var isTest = false
     private let timer = Timer.publish(every: 1.0 / 15.0, on: .main, in: .common).autoconnect()
 
     var body: some View {
@@ -21,13 +22,13 @@ struct GuestScreenView: View {
                     .scaledToFit()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            if isTest {
+            if showTestBadge && isTest {
                 VStack(spacing: 6) {
                     Image(systemName: "display")
                         .font(.system(size: 24))
-                    Text("等待客机画面")
+                    Text("客机显示测试图案")
                         .font(.subheadline.weight(.medium))
-                    Text("显示测试图案 · 内核启动后自动切换")
+                    Text("仅用于验证 framebuffer 回读链路")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
