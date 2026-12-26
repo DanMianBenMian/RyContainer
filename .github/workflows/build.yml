@@ -21,7 +21,8 @@ jobs:
         run: |
           set -eo pipefail
           curl -fsSL https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip -o /tmp/xcodegen.zip
-          unzip -q /tmp/xcodegen.zip -d /usr/local/bin
+          unzip -q /tmp/xcodegen.zip -d /tmp/xg
+          bash /tmp/xg/xcodegen/install.sh /usr/local
           xcodegen --version
 
       - name: Generate Xcode project
