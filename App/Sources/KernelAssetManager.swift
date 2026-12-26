@@ -12,7 +12,7 @@ final class KernelAssetManager: NSObject, ObservableObject, URLSessionDownloadDe
     static let expectedBytes: UInt64 = 68_239_360
     static let expectedSHA256 = "2c129bf5816dc52597ce73d625490226926a5ca71ba2a005cbeafcc2ae506ee8"
 
-    @Published private(set) var showPrompt = false
+    @Published var showPrompt = false
     @Published private(set) var downloading = false
     @Published private(set) var received: Int64 = 0
     @Published private(set) var total: Int64 = 0

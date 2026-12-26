@@ -44,7 +44,7 @@ final class RyContainerEngine: ObservableObject {
         }
         return Int64(n)
     }
-    private static let hostVfsWrite: @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>?, UInt64, UnsafeMutableRawPointer?, UInt64) -> Int64 = { _, path, pathLen, buf, len in
+    private static let hostVfsWrite: @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>?, UInt64, UnsafeRawPointer?, UInt64) -> Int64 = { _, path, pathLen, buf, len in
         guard let url = safeGuestPath(path, pathLen), let buf, len > 0, len < (1 << 20) else { return -1 }
         let data = Data(bytes: buf, count: Int(len))
         do {
@@ -57,7 +57,7 @@ final class RyContainerEngine: ObservableObject {
 
     private static func safeGuestPath(_ ptr: UnsafePointer<CChar>?, _ len: UInt64) -> URL? {
         guard let ptr, len > 0, len < 256 else { return nil }
-        let bytes = Array(UnsafeBufferPointer(start: ptr, count: Int(len)))
+        let bytes = UnsafeBufferPointer(start: ptr, count: Int(len)).map { UInt8(bitPattern: $0) }
         guard let s = String(bytes: bytes, encoding: .utf8),
               !s.contains(".."), !s.hasPrefix("/"), !s.contains("\0") else { return nil }
         let root = GuestData.shared.root
@@ -72,7 +72,6 @@ final class RyContainerEngine: ObservableObject {
     private var lastSampleTime = Date()
 
     init() {
-        super.init()
         timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.pollLive() }
         }
