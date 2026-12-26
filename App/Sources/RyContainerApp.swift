@@ -41,7 +41,7 @@ struct RootView: View {
                     .tag(Tab.setting)
             }
 
-            if engine.running {
+            if engine.running && engine.desktopActive {
                 liveCapsule
                     .padding(.bottom, 76)   // clear of the native tab bar and home indicator
                     .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -49,12 +49,15 @@ struct RootView: View {
             }
         }
         .overlay {
-            if engine.desktopActive {
+            if engine.running && !engine.desktopActive {
+                BootScreenView(engine: engine)
+            } else if engine.desktopActive {
                 DesktopView()
                     .transition(.opacity)
             }
         }
-        .animation(.easeOut(duration: 0.2), value: engine.desktopActive)
+        .animation(.easeOut(duration: 0.35), value: engine.desktopActive)
+        .animation(.easeOut(duration: 0.25), value: engine.running)
         .sheet(isPresented: $showConsole) { ConsoleSheet() }
         .sheet(isPresented: $kernel.showPrompt) { KernelDownloadSheet() }
         .environmentObject(kernel)

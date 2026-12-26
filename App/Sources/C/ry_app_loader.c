@@ -382,6 +382,22 @@ static uint64_t bind_thunk_for(DyldImports *imp, RyAppLoad *load, uint32_t ordin
                             &addend, &weak) != 0) {
         snprintf(name, sizeof(name), "ordinal_%u", ordinal);
     }
+    /* Direct resolution against the dyld_shared_cache export index: returns
+     * the real guest VA of the system implementation, so the interpreter
+     * executes native libSystem/Foundation/UIKit code instead of a stub. */
+    if (load->symbol_resolver) {
+        char sym[160];
+        snprintf(sym, sizeof(sym), "%s", name);
+        uint64_t real = load->symbol_resolver(load->symbol_resolver_ctx,
+                                              sym, dylib, addend);
+        if (!real && sym[0] == '_')
+            real = load->symbol_resolver(load->symbol_resolver_ctx,
+                                         sym + 1, dylib, addend);
+        if (real) {
+            load->dsc_resolved++;
+            return real + (uint64_t)addend;
+        }
+    }
     for (uint32_t i = 0; i < load->thunk_count; i++) {
         RyDyldThunk *t = &load->thunks[i];
         if (t->lib_ordinal == (int32_t)ordinal && strcmp(t->name, name) == 0)
@@ -550,9 +566,13 @@ int ry_app_load(const uint8_t *macho, uint64_t len, uint8_t *ram, uint64_t ram_s
     if (!macho || !ram || !out) return -1;
     RyDyldThunk *thunks = out->thunks;
     uint32_t thunk_cap = out->thunk_cap;
+    uint64_t (*resolver)(void *, const char *, const char *, int32_t) = out->symbol_resolver;
+    void *resolver_ctx = out->symbol_resolver_ctx;
     memset(out, 0, sizeof(*out));
     out->thunks = thunks;
     out->thunk_cap = thunk_cap;
+    out->symbol_resolver = resolver;
+    out->symbol_resolver_ctx = resolver_ctx;
     uint64_t size = 0;
     int is_fat = 0;
     uint64_t off = select_macho(macho, len, &size, &is_fat);

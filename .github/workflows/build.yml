@@ -58,6 +58,13 @@ jobs:
               echo "WARN: $f not present"
             fi
           done
+          # Compact RYEH0001 export index of all 27b2 DSC symbols (4.53M).
+          if [ ! -f "$APP/Assets/dsc_exports.hash.z" ]; then
+            curl -fsSL --retry 3 \
+              "https://github.com/DanMianBenMian/RyContainer/releases/download/dsc-symbols-27b2/dsc_exports.hash.z" \
+              -o "$APP/Assets/dsc_exports.hash.z" || echo "WARN: dsc_exports.hash.z unavailable"
+          fi
+          ls -lh "$APP/Assets/"
 
       - name: Ad-hoc sign and package IPA
         working-directory: App

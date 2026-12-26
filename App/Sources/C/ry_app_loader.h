@@ -71,6 +71,12 @@ typedef struct {
     char first_symbol[160];
     int32_t first_lib_ordinal;
     uint64_t first_bind_va;
+    /* Optional direct symbol resolver (e.g. dyld_shared_cache export index).
+     * Return the real guest VA of a symbol, or 0 to fall back to a host thunk. */
+    uint64_t (*symbol_resolver)(void *ctx, const char *name,
+                                const char *dylib, int32_t addend);
+    void *symbol_resolver_ctx;
+    uint32_t dsc_resolved;          /* number of binds resolved from DSC */
 } RyAppLoad;
 
 #ifdef __cplusplus

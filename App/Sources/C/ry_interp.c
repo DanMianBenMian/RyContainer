@@ -120,6 +120,7 @@ int ry_interp_step(RyInterp *in) {
     if (in->pac_strip && cpu->el == 0)
         cpu->pc &= 0x0000ffffffffffffull;
     if (cpu->pc + 4 > in->mem_size) return RY_ERR_PC;
+    if (!ry_ensure_page(in, cpu->pc)) return RY_ERR_PC;
 
     uint32_t insn;
     memcpy(&insn, in->mem + cpu->pc, 4);
@@ -133,7 +134,10 @@ int ry_interp_step(RyInterp *in) {
     /* ===== HINT / NOP / barriers in the hint space ===== */
     if ((insn & 0xfffff01f) == 0xd503201f) {
         unsigned imm = BITS(insn, 11, 5);
-        if (imm == 3 || imm == 4) { in->halted = 1; return RY_ERR_HALT; }  /* WFI/WFE */
+        /* HINT #3 = WFI: no interrupt source in the interpreter, so an idle
+         * loop halts. #2 = WFE is a NOP (no event source to block on),
+         * #4 = SEV and #5 = SEVL are NOPs. */
+        if (imm == 3) { in->halted = 1; return RY_ERR_HALT; }
         return RY_OK;
     }
 
@@ -605,7 +609,11 @@ int ry_interp_step(RyInterp *in) {
     }
 
     /* ===== Load / store ===== */
-    if (ry_interp_loadstore(in, insn, pc) == 0) return RY_OK;
+    {
+        int lrc = ry_interp_loadstore(in, insn, pc);
+        if (lrc == 0) return RY_OK;
+        if (lrc != 1) return lrc;   /* propagate memory fault, do not mislabel as unsupported */
+    }
 
     /* ===== SIMD / FP ===== */
     {

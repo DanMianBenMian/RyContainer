@@ -21,7 +21,7 @@ fi
 
 HARNESS="${RY_HARNESS:-kc_full}"
 if [ "$HARNESS" = "app_harness" ]; then
-  MODS="ry_interp ry_interp_mem ry_interp_simd ry_mmu ry_framebuffer ry_dart ry_devices ry_macho ry_zip ry_app_loader ry_engine"
+  MODS="ry_interp ry_interp_mem ry_interp_simd ry_mmu ry_framebuffer ry_dart ry_devices ry_dsc ry_pager ry_macho ry_zip ry_app_loader ry_engine"
 else
   MODS="ry_interp ry_interp_mem ry_interp_simd ry_mmu ry_framebuffer ry_dart ry_devices ry_macho"
 fi
@@ -42,7 +42,7 @@ done
 
 # shellcheck disable=SC2086
 "$CLANG" --target=x86_64-pc-windows-msvc -nostdlib -fno-stack-protector \
-  -Wno-implicit-function-declaration -I "$STUB" $EXTRA \
+  -Wno-implicit-function-declaration -I "$STUB" -I "$SRC" $EXTRA \
   -c "$HARNESS.c" -o "$HARNESS.obj"
 
 OBJS="$HARNESS.obj kernel32.lib"

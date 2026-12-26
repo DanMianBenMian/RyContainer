@@ -128,14 +128,14 @@ def main():
     new_tree = api(f'/repos/{REPO}/git/trees', 'POST',
                    {'base_tree': base_tree, 'tree': tree})
     commit = api(f'/repos/{REPO}/git/commits', 'POST', {
-        'message': 'feat: dyld chained-fixups import table + host symbol bridge\n\n'
-                   '- parse imports_format 1/2/3, zlib-compressed symbols pool,\n'
-                   '  LC_LOAD_DYLIB ordinal mapping; expose ry_app_import_symbol()\n'
-                   '- rewrite every bind pointer to a synthetic guest thunk VA\n'
-                   '- interpreter dispatches branches into thunk range to host\n'
-                   '- implement malloc/memcpy/strlen/objc_msgSend/pthread base\n'
-                   '  and log unresolved symbols with ordinal/addend\n'
-                   '- local regression 46/46 PASS\n',
+        'message': 'feat: full 27b2 DSC load + 4.53M exported symbols\n\n'
+                   '- extract .symbols and .77.dyldlinkedit from APFS via go-apfs\n'
+                   '- walk all 4620 DSC image export tries (RYEH0001 hash index)\n'
+                   '- compact 12-byte entries (u64 FNV-1a64 + u32 VA>>2), 48 MiB zlib\n'
+                   '- ry_dsc_symbol() O(log N) lookup; dyld binds point at real DSC VAs\n'
+                   '- RyDscHost attaches Documents/DSC/ subcaches + sparse 12 GiB paging\n'
+                   '- WeChat 600320 binds: 519935 DSC resolved, 1306 IPA-internal only\n'
+                   '- local regression app_harness failures=0, kc_full 8M insns\n',
         'tree': new_tree['sha'],
         'parents': [base_sha],
     })

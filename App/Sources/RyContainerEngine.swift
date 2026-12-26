@@ -96,6 +96,7 @@ enum RyEngineHost {
         io.vfs_read = hostVfsRead
         io.vfs_write = hostVfsWrite
         withUnsafePointer(to: &io) { ry_engine_set_host_io($0) }
+        RyDscHost.attach()
         var st = RyEngineStatus()
         let selftestRC = ry_engine_selftest(&st)
         let selftestDetail = String(cString: ry_engine_detail(&st))

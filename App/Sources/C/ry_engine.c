@@ -25,6 +25,13 @@
 #include "ry_framebuffer.h"
 #include "ry_dart.h"
 #include "ry_devices.h"
+#include "ry_dsc.h"
+#include "ry_pager.h"
+
+#if defined(__APPLE__)
+#include <sys/mman.h>
+#define RY_SPARSE_VA_BYTES 0x300000000ull   /* 12 GiB: covers 0x180000000..0x2d3bc0000 */
+#endif
 
 #if RY_HAVE_JIT
 #include "machine.h"
@@ -54,6 +61,12 @@ static int g_ready;
 static RyInterp *g_interp;
 static uint8_t *g_ram;
 static uint64_t g_ram_bytes;
+
+/* dyld_shared_cache + demand paging state (static: RyDsc is ~2.2 MiB). */
+static RyDsc g_dsc;
+static RyPager g_pager;
+static uint8_t *g_page_bitmap;
+static uint32_t g_dsc_resolved;
 
 /* JIT backend state */
 #if RY_HAVE_JIT
@@ -189,7 +202,22 @@ int ry_engine_init(uint64_t ram_bytes, int backend, RyEngineStatus *out) {
     (void)backend;
 #endif
 
-    /* Interpreter backend (also the fallback when the JIT is unavailable). */
+    /* Interpreter backend (also the fallback when the JIT is unavailable).
+     * On iOS reserve a 12 GiB sparse anonymous mapping: physical pages are
+     * only committed on first touch, and DSC pages are filled on demand by
+     * ry_pager.  No PROT_EXEC is ever requested -- guest code is data. */
+#if defined(__APPLE__)
+    g_ram = (uint8_t *)mmap(NULL, (size_t)RY_SPARSE_VA_BYTES,
+                            PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON,
+                            -1, 0);
+    if (g_ram == MAP_FAILED) {
+        g_ram = NULL;
+        if (out) set_detail(out, "guest 稀疏地址空间预留失败");
+        return -1;
+    }
+    g_ram_bytes = RY_SPARSE_VA_BYTES;
+    g_page_bitmap = (uint8_t *)calloc(1, (size_t)(g_ram_bytes >> RY_PAGE_SHIFT) / 8u);
+#else
     g_ram = (uint8_t *)calloc(1, (size_t)ram_bytes);
     if (!g_ram) {
         if (out) set_detail(out, "guest RAM 分配失败（%llu MiB）",
@@ -197,6 +225,7 @@ int ry_engine_init(uint64_t ram_bytes, int backend, RyEngineStatus *out) {
         return -1;
     }
     g_ram_bytes = ram_bytes;
+#endif
     if (out) out->stage = 1;
 
     g_interp = (RyInterp *)calloc(1, sizeof(RyInterp));
@@ -224,6 +253,67 @@ int ry_engine_init(uint64_t ram_bytes, int backend, RyEngineStatus *out) {
     }
     return 0;
 }
+
+/* ---------------- dyld_shared_cache attachment ---------------- */
+
+static int dsc_null_commit(void *ctx, uint64_t page_va) {
+    (void)ctx; (void)page_va;
+    /* iOS mmap(MAP_PRIVATE|MAP_ANON) commits anonymous pages on first touch. */
+    return 1;
+}
+
+int ry_engine_attach_dsc(
+        int (*read_file)(void *, uint32_t, uint64_t, void *, uint32_t),
+        void *ctx, uint32_t file_count) {
+    if (!g_ready || !g_interp || !read_file || file_count == 0) return -1;
+    if (file_count >= RY_DSC_MAX_FILES) return -2;
+    ry_dsc_init(&g_dsc, read_file, ctx);
+    static uint8_t head[0x1000];
+    uint32_t added = 0;
+    for (uint32_t i = 0; i < file_count; i++) {
+        if (!read_file(ctx, i, 0, head, sizeof(head))) break;
+        uint32_t idx = 0;
+        if (ry_dsc_add_file(&g_dsc, head, sizeof(head), &idx)) added++;
+    }
+    if (!added || !ry_dsc_finalize(&g_dsc)) return -3;
+    ry_pager_init(&g_pager, &g_dsc, dsc_null_commit, NULL);
+    if (g_page_bitmap)
+        ry_pager_attach(&g_pager, g_interp, g_page_bitmap);
+    g_dsc_resolved = 0;
+    return 0;
+}
+
+int ry_engine_load_dsc_symbols(const uint8_t *nlists, uint32_t nlist_count,
+                               const uint8_t *strtab, uint32_t strtab_size) {
+    if (!nlists || !strtab) return -1;
+    uint32_t cap = nlist_count * 2u;
+    if (cap < 65536) cap = 65536;
+    if (cap > RY_DSC_MAX_SYMS) cap = RY_DSC_MAX_SYMS;
+    if (!g_dsc.syms) {
+        if (!ry_dsc_symbols_init(&g_dsc, cap)) return -2;
+    }
+    if (!ry_dsc_load_nlists(&g_dsc, nlists, nlist_count, strtab, strtab_size))
+        return -3;
+    return (int)g_dsc.sym_count;
+}
+
+int ry_engine_load_dsc_exports(const uint8_t *buf, uint32_t len) {
+    if (!g_ready || !buf) return -1;
+    if (!ry_dsc_load_exports(&g_dsc, buf, len)) return -2;
+    return (int)g_dsc.export_count;
+}
+
+static uint64_t engine_dsc_symbol_resolver(void *ctx, const char *name,
+                                           const char *dylib, int32_t addend) {
+    (void)ctx; (void)dylib; (void)addend;
+    if ((!g_dsc.syms && !g_dsc.exports) || !name) return 0;
+    uint64_t va = 0;
+    return ry_dsc_symbol(&g_dsc, name, &va) ? va : 0;
+}
+
+uint32_t ry_engine_dsc_images(void)  { return g_dsc.image_count; }
+uint32_t ry_engine_dsc_symbols(void) { return g_dsc.sym_count + g_dsc.export_count; }
+uint32_t ry_engine_dsc_resolved(void) { return g_dsc_resolved; }
 
 /* ---------------- self test ---------------- */
 
@@ -762,6 +852,10 @@ int ry_engine_run_ipa(const uint8_t *ipa, uint64_t len, uint64_t max_insns,
     memset(&app, 0, sizeof(app));
     app.thunks = g_thunks;
     app.thunk_cap = RY_THUNK_MAX;
+    if (g_dsc.syms || g_dsc.exports) {
+        app.symbol_resolver = engine_dsc_symbol_resolver;
+        app.symbol_resolver_ctx = NULL;
+    }
     char exec[128];
     memset(exec, 0, sizeof(exec));
     int rc = ry_app_load_ipa(ipa, len, g_ram, g_ram_bytes, load_base, &app,
@@ -769,6 +863,14 @@ int ry_engine_run_ipa(const uint8_t *ipa, uint64_t len, uint64_t max_insns,
     if (rc != 0) {
         if (out) set_detail(out, "IPA 加载失败 rc=%d %s", rc, diag ? diag : "");
         return rc;
+    }
+    g_dsc_resolved = app.dsc_resolved;
+    {
+        char buf[128];
+        snprintf(buf, sizeof(buf), "dyld: DSC resolved=%u host thunks=%u symbols=%u\n",
+                 (unsigned)g_dsc_resolved, (unsigned)app.thunk_count,
+                 (unsigned)(g_dsc.sym_count + g_dsc.export_count));
+        engine_uart_text(buf);
     }
     /* Append executable name to the diagnostic line when space permits. */
     if (diag && diag_cap) {

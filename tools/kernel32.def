@@ -7,3 +7,6 @@ GetFileSize
 ReadFile
 CloseHandle
 ExitProcess
+GetEnvironmentVariableA
+VirtualAlloc
+VirtualFree

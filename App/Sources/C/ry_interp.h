@@ -45,8 +45,15 @@ struct RyInterp;
  * or any RY_ERR_* code to stop. NULL keeps the default SVC trap behavior. */
 typedef int (*ry_interp_svc_fn)(struct RyInterp *in, uint32_t imm, void *ctx);
 typedef int (*ry_thunk_fn)(void *ctx, struct RyInterp *in, uint32_t index);
+/* Demand-paging hook: called once per 4 KiB guest page before the interpreter
+ * reads or writes it. The host commits OS virtual memory and, for pages in the
+ * dyld_shared_cache VA range, fills the page from the corresponding subcache
+ * file. Return 1 on success, 0 on unrecoverable fault. */
+typedef int (*ry_page_fault_fn)(struct RyInterp *in, uint64_t page_va, void *ctx);
 
 #define RY_THUNK_STRIDE 16u
+#define RY_PAGE_SHIFT   12u
+#define RY_PAGE_SIZE    (1ull << RY_PAGE_SHIFT)
 
 typedef struct RyInterp {
     RyCpu cpu;
@@ -104,6 +111,12 @@ typedef struct RyInterp {
     uint32_t thunk_count;
     ry_thunk_fn thunk_handler;
     void *thunk_ctx;
+
+    /* Sparse guest address space + demand paging (DSC-backed). */
+    ry_page_fault_fn page_fault;
+    void *page_fault_ctx;
+    uint8_t *page_loaded;          /* bitmap: 1 bit per 4 KiB page */
+    uint64_t page_loaded_bits;
 } RyInterp;
 #define RY_PC_SAMPLE_EVERY 131072u
 #define RY_PROGRESS_EVERY  65536u
@@ -127,6 +140,21 @@ extern "C" {
 #define RY_X(in, i)      ((i) == 31 ? 0ull : (in)->cpu.x[(i)])
 #define RY_XSET(in, i, v) do { if ((i) != 31) (in)->cpu.x[(i)] = (v); } while (0)
 
+/* Ensure the 4 KiB page containing `va` is materialized in in->mem before
+ * any direct byte access.  Cheap bitmap check on the hot path. */
+static inline int ry_ensure_page(RyInterp *in, uint64_t va) {
+    if (!in->page_fault) return 1;
+    uint64_t idx = va >> RY_PAGE_SHIFT;
+    if (idx < in->page_loaded_bits &&
+        (in->page_loaded[idx >> 3] & (uint8_t)(1u << (idx & 7u))))
+        return 1;
+    if (!in->page_fault(in, va & ~(RY_PAGE_SIZE - 1u), in->page_fault_ctx))
+        return 0;
+    if (idx < in->page_loaded_bits)
+        in->page_loaded[idx >> 3] |= (uint8_t)(1u << (idx & 7u));
+    return 1;
+}
+
 void ry_interp_reset(RyInterp *in, uint64_t entry);
 int ry_interp_step(RyInterp *in);
 int ry_interp_run(RyInterp *in, uint64_t stop_pc, uint64_t max_insns);
@@ -142,6 +170,7 @@ void ry_sysreg_write(RyInterp *in, unsigned op0, unsigned op1,
                      unsigned crn, unsigned crm, unsigned op2, uint64_t value);
 /* Returns 1 when the instruction is not a load/store, 0 when handled. */
 int ry_interp_loadstore(RyInterp *in, uint32_t insn, uint64_t pc);
+int ry_interp_pair_loadstore(RyInterp *in, uint32_t insn, uint64_t pc);
 /* Returns 1 when not a SIMD/FP instruction, else the step result. */
 int ry_interp_simd(RyInterp *in, uint32_t insn, uint64_t pc);
 

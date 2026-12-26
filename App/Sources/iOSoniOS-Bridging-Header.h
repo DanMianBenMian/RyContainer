@@ -7,4 +7,7 @@
 #include "C/ry_bridge.h"
 #include "C/ry_app_loader.h"
 #include "C/ry_zip.h"
+#include "C/ry_dsc.h"
+#include "C/ry_pager.h"
+#include <zlib.h>
 #endif

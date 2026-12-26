@@ -216,6 +216,7 @@ static uint8_t *ptr_of(RyInterp *in, uint64_t addr, unsigned size) {
 }
 
 static int do_load(RyInterp *in, uint64_t va, unsigned size, int sign, uint64_t *out) {
+    if (!ry_ensure_page(in, va)) return -1;
     TransResult tr;
     if (!mmu_translate(in, va, &tr)) {
         in->fault_va = va;
@@ -251,6 +252,7 @@ static int do_load(RyInterp *in, uint64_t va, unsigned size, int sign, uint64_t 
 }
 
 static int do_store(RyInterp *in, uint64_t va, unsigned size, uint64_t v) {
+    if (!ry_ensure_page(in, va)) return -1;
     TransResult tr;
     if (!mmu_translate(in, va, &tr)) {
         in->fault_va = va;
@@ -281,8 +283,79 @@ static int do_store(RyInterp *in, uint64_t va, unsigned size, uint64_t v) {
 #define SXSET(i,v) do { if ((i) == 31) (in)->cpu.sp = (v); \
                         else RY_XSET(in, (i), (v)); } while (0)
 
+/* Load/store pair for both general-purpose (V=0) and FP/SIMD (V=1).
+ * opc: V=0 -> 4/8/LDPSW; V=1 -> S(4)/D(8)/Q(16). */
+int ry_interp_pair_loadstore(RyInterp *in, uint32_t insn, uint64_t pc) {
+    (void)pc;
+    unsigned opc = BITS(insn, 31, 30);
+    unsigned mode = BITS(insn, 24, 23);
+    int isLoad = (int)BIT(insn, 22);
+    int V = (int)BIT(insn, 26);
+    int64_t imm7 = SEXT(BITS(insn, 21, 15), 7);
+    unsigned rt = BITS(insn, 4, 0), rt2 = BITS(insn, 14, 10);
+    unsigned rn = BITS(insn, 9, 5);
+    unsigned size = 4;
+    int sign = 0;
+
+    if (V) {
+        if (opc == 0) size = 4;
+        else if (opc == 1) size = 8;
+        else if (opc == 2) size = 16;
+        else return RY_ERR_UNSUPPORTED;
+    } else {
+        /* V=0: opc=0 -> W pair, opc=2 -> X pair, opc=1(load) -> LDPSW. */
+        if (opc == 0) size = 4;
+        else if (opc == 2) size = 8;
+        else if (opc == 1 && isLoad) { size = 4; sign = 1; }  /* LDPSW */
+        else return RY_ERR_UNSUPPORTED;
+    }
+    int64_t off = imm7 * (int64_t)size;
+    uint64_t base = SX(rn);
+    uint64_t addr = (mode == 1) ? base : (base + (uint64_t)off);
+    for (unsigned k = 0; k < 2; k++) {
+        unsigned reg = k ? rt2 : rt;
+        uint64_t ea = addr + (uint64_t)(k * size);
+        if (isLoad) {
+            if (V) {
+                if (ea > in->mem_size || size > in->mem_size - ea) return RY_ERR_PC;
+                if (!ry_ensure_page(in, ea) ||
+                    !ry_ensure_page(in, ea + size - 1)) return RY_ERR_MEM;
+                uint64_t a = 0, b = 0;
+                memcpy(&a, in->mem + ea, size >= 8 ? 8 : size);
+                if (size == 16) memcpy(&b, in->mem + ea + 8, 8);
+                in->cpu.v[reg & 31] = ((__uint128_t)(size == 16 ? b : 0) << 64) | a;
+            } else {
+                uint64_t a;
+                if (do_load(in, ea, size, sign, &a)) return RY_ERR_PC;
+                if (opc == 0) a &= MASK32;
+                XSET(reg, a);
+            }
+        } else {
+            if (V) {
+                if (ea > in->mem_size || size > in->mem_size - ea) return RY_ERR_PC;
+                if (!ry_ensure_page(in, ea) ||
+                    !ry_ensure_page(in, ea + size - 1)) return RY_ERR_MEM;
+                uint64_t a = (uint64_t)in->cpu.v[reg & 31];
+                uint64_t b = (uint64_t)(in->cpu.v[reg & 31] >> 64);
+                memcpy(in->mem + ea, &a, size >= 8 ? 8 : size);
+                if (size == 16) memcpy(in->mem + ea + 8, &b, 8);
+            } else {
+                do_store(in, ea, size, X(reg));
+            }
+        }
+    }
+    if (mode == 1 || mode == 3) SXSET(rn, base + (uint64_t)off);
+    return RY_OK;
+}
+
 /* Load/store pair, exclusive, and single-register forms. */
 int ry_interp_loadstore(RyInterp *in, uint32_t insn, uint64_t pc) {
+    /* ARM64 load/store space bit 26 is V: 0 = general-purpose, 1 = FP/SIMD.
+     * Without this check the integer unsigned-offset / unscaled / pair blocks
+     * below hijack LDR/STR S/D/Q and LDUR Q and write them into X[] instead of
+     * V[]. Hand every V=1 form to ry_interp_simd(). */
+    if (BIT(insn, 26)) return 1;
+
     /* --- Load register (literal): LDR/LDRSW/PRFM --- */
     if ((insn & 0x3b000000) == 0x18000000) {
         unsigned opc = BITS(insn, 31, 30);
@@ -303,39 +376,53 @@ int ry_interp_loadstore(RyInterp *in, uint32_t insn, uint64_t pc) {
     }
 
     /* --- Load/store pair: post-index(1) / signed-offset(2) / pre-index(3) / no-alloc --- */
-    if ((insn & 0x3a000000) == 0x28000000) {
-        unsigned opc = BITS(insn, 31, 30);
-        unsigned mode = BITS(insn, 24, 23);
-        int isLoad = (int)BIT(insn, 22);
-        int64_t imm7 = SEXT(BITS(insn, 21, 15), 7);
-        unsigned rt = BITS(insn, 4, 0), rt2 = BITS(insn, 14, 10);
-        unsigned rn = BITS(insn, 9, 5);
-        unsigned size = 4, sign = 0;
-        if (opc == 0) size = 4;
-        else if (opc == 1) { size = 8; }
-        else if (opc == 2) { size = 8; sign = 0; }   /* SIMD pair: treat as 8 */
-        else return 0;
-        /* ARM64: imm7 is scaled by the pair element size (4 or 8 bytes).
-         * Using raw imm7 shifted every stack frame by 8x, so saved LR was
-         * never restored and the guest looped forever at its own return PC. */
-        int64_t off = imm7 * (int64_t)size;
-        uint64_t base = SX(rn);
-        uint64_t addr = (mode == 1) ? base : (base + (uint64_t)off);
-        if (isLoad) {
-            uint64_t a, b;
-            if (do_load(in, addr, size, sign, &a)) return 0;
-            if (do_load(in, addr + size, size, sign, &b)) return 0;
-            if (opc == 0) { a &= MASK32; b &= MASK32; }
-            XSET(rt, a); XSET(rt2, b);
-        } else {
-            do_store(in, addr, size, X(rt));
-            do_store(in, addr + size, size, X(rt2));
+    if ((insn & 0x3a000000) == 0x28000000)
+        return ry_interp_pair_loadstore(in, insn, pc);
+
+    /* --- LSE atomics with acquire/release (ARMv8.1):
+     *   sz 001110 A R 1 Rs op[4:0] Rn Rt
+     * op = 0..7 -> LDADD/CLR/EOR/SET/SMAX/SMIN/UMAX/UMIN, op = 8 -> SWP.
+     * The plain (no A/R) forms share the same bits 29..24 = 001110.
+     * Previously this whole space was misclassified as the 0x08000000
+     * exclusive space, which is why every ldclra/ldeoral/swpa hit
+     * RY_ERR_UNSUPPORTED. */
+    if ((insn & 0x3f000000) == 0x38000000 && BIT(insn, 21)) {
+        unsigned size = 1u << BITS(insn, 31, 30);
+        unsigned rs = BITS(insn, 20, 16), op = BITS(insn, 15, 12);
+        unsigned rn = BITS(insn, 9, 5), rt = BITS(insn, 4, 0);
+        uint64_t addr = SX(rn);
+        uint64_t mask = (size == 8) ? MASK64 : ((1ull << (size * 8)) - 1);
+        uint64_t old, cur, src, nv = 0;
+        if (do_load(in, addr, size, 0, &old)) return 0;
+        old &= mask;
+        cur = old;
+        src = X(rs) & mask;
+        if (op == 8) {
+            do_store(in, addr, size, src);          /* SWP / SWPA / SWPAL */
+            XSET(rt, old);
+            return 0;
         }
-        if (mode != 2 && mode != 0) SXSET(rn, base + (uint64_t)off);
+        switch (op) {
+        case 0: nv = cur + src; break;              /* LDADD */
+        case 1: nv = cur & ~src; break;             /* LDCLR */
+        case 2: nv = cur ^ src; break;              /* LDEOR */
+        case 3: nv = cur | src; break;              /* LDSET */
+        case 4: case 5: {                           /* LDSMAX / LDSMIN */
+            int sb = (size == 8) ? 64 : (size * 8);
+            int64_t a = SEXT(cur, sb), b = SEXT(src, sb);
+            nv = (uint64_t)(op == 4 ? (a > b ? a : b) : (a < b ? a : b));
+            break;
+        }
+        case 6: nv = cur > src ? cur : src; break;  /* LDUMAX */
+        case 7: nv = cur < src ? cur : src; break;  /* LDUMIN */
+        default: return 0;
+        }
+        do_store(in, addr, size, nv & mask);
+        XSET(rt, old);
         return 0;
     }
 
-    /* --- Load/store exclusive + atomics (LDXR/STXR/LDADD/CAS/SWP...) --- */
+    /* --- Load/store exclusive + LDAR/STLR + CAS (0x08000000 space) --- */
     if ((insn & 0x3f000000) == 0x08000000) {
         unsigned size_code = BITS(insn, 31, 30);
         unsigned o2 = BIT(insn, 23), l = BIT(insn, 22), o1 = BIT(insn, 21), o0 = BIT(insn, 15);
@@ -345,7 +432,7 @@ int ry_interp_loadstore(RyInterp *in, uint32_t insn, uint64_t pc) {
         uint64_t addr = SX(rn);
 
         if (o2 == 0 && o1 == 0 && o0 == 0) {
-            /* LDXR / STXR */
+            /* LDXR / STXR / LDAXR / STLXR */
             if (l) {
                 uint64_t v;
                 if (do_load(in, addr, size, 0, &v)) return 0;
@@ -355,7 +442,7 @@ int ry_interp_loadstore(RyInterp *in, uint32_t insn, uint64_t pc) {
             } else {
                 int ok = (in->excl_addr == addr);
                 if (ok) {
-                    do_store(in, addr, size, X(rt2));
+                    do_store(in, addr, size, X(rt));
                     in->excl_addr = ~0ull;
                 }
                 XSET(rs, ok ? 0 : 1);
@@ -374,59 +461,34 @@ int ry_interp_loadstore(RyInterp *in, uint32_t insn, uint64_t pc) {
             }
             return 0;
         }
-        /* Atomic memory ops (LSE): LDADD/LDCLR/LDEOR/LDSET/LDSMAX/LDSMIN/
-           LDUMAX/LDUMIN/LDSWP/CAS. o2=1. */
-        if (o2 == 1) {
-            uint64_t old;
-            if (do_load(in, addr, size, 0, &old)) return 0;
-            uint64_t mask = (size == 8) ? MASK64 : ((1ull << (size * 8)) - 1);
-            uint64_t src = X(rs) & mask;
-            uint64_t cur = old & mask;
-            uint64_t nv;
-            unsigned op = (unsigned)((o1 << 1) | o0);
-            switch (op) {
-            case 0: nv = cur + src; break;                       /* LDADD */
-            case 1: nv = cur & ~src; break;                      /* LDCLR */
-            case 2: nv = cur ^ src; break;                       /* LDEOR */
-            case 3: nv = cur | src; break;                       /* LDSET */
-            case 4: {                                            /* LDSMAX */
-                int64_t a = (int64_t)(size == 8 ? cur : (int32_t)cur);
-                int64_t b = (int64_t)(size == 8 ? src : (int32_t)src);
-                nv = (uint64_t)(a > b ? a : b);
-                break;
+        if (o2 == 0 && o1 == 1) {
+            /* LDXP / LDAXP / STXP / STLXP */
+            unsigned psize = (size_code == 2) ? 8 : 4;
+            uint64_t v0 = 0, v1 = 0;
+            if (l) {
+                if (do_load(in, addr, psize, 0, &v0) ||
+                    do_load(in, addr + psize, psize, 0, &v1)) return 0;
+                XSET(rt, v0); XSET(rt2, v1);
+                in->excl_addr = addr; in->excl_size = 2 * psize;
+            } else {
+                int ok = (in->excl_addr == addr);
+                if (ok) {
+                    do_store(in, addr, psize, X(rt));
+                    do_store(in, addr + psize, psize, X(rt2));
+                    in->excl_addr = ~0ull;
+                }
+                XSET(rs, ok ? 0 : 1);
             }
-            case 5: {                                            /* LDSMIN */
-                int64_t a = (int64_t)(size == 8 ? cur : (int32_t)cur);
-                int64_t b = (int64_t)(size == 8 ? src : (int32_t)src);
-                nv = (uint64_t)(a < b ? a : b);
-                break;
-            }
-            case 6: nv = cur > src ? cur : src; break;           /* LDUMAX */
-            case 7: nv = cur < src ? cur : src; break;           /* LDUMIN */
-            default: return 0;
-            }
-            do_store(in, addr, size, nv & mask);
-            if (size == 4) old &= MASK32;
-            XSET(rt, old);
             return 0;
         }
-        /* CAS / CASA / CASL: l=1,o0=0, size_code in {2,3} */
-        if (l && o1 == 1 && o0 == 0) {
-            uint64_t old;
+        /* CAS / CASA / CASL / CASAL: bit23=1, bit22=0, bit21=1,
+         * bits14..10=0x1f, bit15=A, bit24 (via size) selects A/R. */
+        if (o2 && o1 && rt2 == 31) {
+            uint64_t old, mask = (size == 8) ? MASK64 : ((1ull << (size * 8)) - 1);
             if (do_load(in, addr, size, 0, &old)) return 0;
-            uint64_t expected = X(rt) & ((size == 8) ? MASK64 : MASK32);
-            if ((old & ((size == 8) ? MASK64 : MASK32)) == expected)
-                do_store(in, addr, size, X(rt2));
-            if (size == 4) old &= MASK32;
-            XSET(rs, old);
-            return 0;
-        }
-        if (l && o1 == 1 && o0 == 1) {                            /* SWP */
-            uint64_t old;
-            if (do_load(in, addr, size, 0, &old)) return 0;
-            do_store(in, addr, size, X(rs));
-            if (size == 4) old &= MASK32;
-            XSET(rt, old);
+            if ((old & mask) == (X(rs) & mask))
+                do_store(in, addr, size, X(rt) & mask);
+            XSET(rs, old & mask);
             return 0;
         }
         return 0;
@@ -501,6 +563,39 @@ int ry_interp_loadstore(RyInterp *in, uint32_t insn, uint64_t pc) {
             do_store(in, addr, size, X(rt));
         }
         (void)index;
+        return 0;
+    }
+
+    /* --- ARMv8.3 LDAPR / LDAPUR / STLR unscaled (bits29..24 = 011001) --- */
+    /* ARMv8.3 RCPC: bit23=L (LDAPUR load / STLR store), bit22=S (signed
+     * for LDAPURSB/SH/SW). bit21=0, bits11..10=00. */
+    if ((insn & 0x3f800c00) == 0x19000000) {
+        unsigned size = 1u << BITS(insn, 31, 30);
+        int isLoad = (int)BIT(insn, 23);
+        int sign = (int)BIT(insn, 22);
+        int64_t off = SEXT(BITS(insn, 20, 12), 9);
+        uint64_t addr = SX(BITS(insn, 9, 5)) + (uint64_t)off;
+        unsigned rt = BITS(insn, 4, 0);
+        if (isLoad) {
+            uint64_t v;
+            if (do_load(in, addr, size, sign, &v)) return RY_ERR_MEM;
+            if (size < 8 && !sign) v &= (1ull << (size * 8)) - 1;
+            XSET(rt, v);
+        } else {
+            do_store(in, addr, size, X(rt));
+        }
+        return 0;
+    }
+
+    /* --- arm64e LDRAA / LDRAB: authenticated pointer load (PAC stripped) --- */
+    if ((insn & 0xffe00000) == 0xf8200000) {
+        unsigned size = (BITS(insn, 11, 10) == 1) ? 8 : 4;
+        int64_t off = SEXT(BITS(insn, 20, 12), 9) * (int64_t)size;
+        uint64_t addr = SX(BITS(insn, 9, 5)) + (uint64_t)off;
+        uint64_t v;
+        if (do_load(in, addr, size, 0, &v)) return RY_ERR_MEM;
+        if (size == 4) v &= MASK32;
+        XSET(BITS(insn, 4, 0), v);
         return 0;
     }
 

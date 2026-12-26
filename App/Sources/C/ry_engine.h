@@ -117,6 +117,28 @@ unsigned       ry_engine_fb_height(void);
 int            ry_engine_fb_is_test(void);   /* 1 = still showing test pattern */
 void           ry_engine_fb_redraw_test(void);
 
+/* Attach the split dyld_shared_cache (5.23 GiB of system frameworks) to the
+ * interpreter's sparse guest address space. `read_file(ctx, file_index, offset,
+ * buf, len)` supplies bytes from subcache 0 (base), 1, 2, ... in order.
+ * Must be called after ry_engine_init() and before booting/running images.
+ * Returns 0 on success, negative on error. */
+int  ry_engine_attach_dsc(int (*read_file)(void *, uint32_t, uint64_t, void *, uint32_t),
+                          void *ctx, uint32_t file_count);
+
+/* Load the nlist_64 + string pool from the .symbols subcache to build the
+ * export symbol index. Returns number of symbols added, or negative on error. */
+int  ry_engine_load_dsc_symbols(const uint8_t *nlists, uint32_t nlist_count,
+                                const uint8_t *strtab, uint32_t strtab_size);
+
+/* Load the compact RYEH0001 exported-symbol hash index built from all 4620
+ * DSC image export tries. Returns number of exported symbols, or negative. */
+int  ry_engine_load_dsc_exports(const uint8_t *buf, uint32_t len);
+
+/* Diagnostics for DSC symbol binding. */
+uint32_t ry_engine_dsc_images(void);
+uint32_t ry_engine_dsc_symbols(void);
+uint32_t ry_engine_dsc_resolved(void);
+
 #ifdef __cplusplus
 }
 #endif
