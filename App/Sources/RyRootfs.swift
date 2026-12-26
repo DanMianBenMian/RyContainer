@@ -150,13 +150,13 @@ final class RyRootfsHost {
         guard let host = ctxHost(ctx), let p = host.hostPath(path), let out else {
             return Int32(RY_VFS_ERR_PATH)
         }
-        var st = stat()
-        guard Darwin.stat(p, &st) == 0 else { return Int32(RY_VFS_ERR_NOENT) }
-        out.pointee = RyVfsStat(
-            size: UInt64(st.st_size),
-            is_dir: (st.st_mode & mode_t(S_IFMT)) == mode_t(S_IFDIR) ? 1 : 0,
-            mtime: UInt64(st.st_mtimespec.tv_sec)
-        )
+        guard let attrs = try? host.fm.attributesOfItem(atPath: p) else {
+            return Int32(RY_VFS_ERR_NOENT)
+        }
+        let size = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
+        let mtime = UInt64((attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0)
+        let isDir = (attrs[.type] as? FileAttributeType) == .typeDirectory
+        out.pointee = RyVfsStat(size: size, is_dir: isDir ? 1 : 0, mtime: mtime)
         return Int32(RY_VFS_OK)
     }
 
@@ -168,12 +168,16 @@ final class RyRootfsHost {
         if let path, path.pointee == 0 { p = host.root.path }
         else if let q = host.hostPath(path) { p = q }
         else { return Int32(RY_VFS_ERR_PATH) }
-        if Darwin.mkdir(p, 0o755) == 0 { return Int32(RY_VFS_OK) }
-        var st = stat()
-        if Darwin.stat(p, &st) == 0 && (st.st_mode & mode_t(S_IFMT)) == mode_t(S_IFDIR) {
-            return Int32(RY_VFS_ERR_EXIST)
+        do {
+            try host.fm.createDirectory(atPath: p, withIntermediateDirectories: false)
+            return Int32(RY_VFS_OK)
+        } catch {
+            let attrs = try? host.fm.attributesOfItem(atPath: p)
+            if (attrs?[.type] as? FileAttributeType) == .typeDirectory {
+                return Int32(RY_VFS_ERR_EXIST)
+            }
+            return Int32(RY_VFS_ERR_IO)
         }
-        return Int32(RY_VFS_ERR_IO)
     }
 
     private static let cUnlink: @convention(c) (
@@ -193,22 +197,19 @@ final class RyRootfsHost {
         if let p = host.hostPath(path) { base = p }
         else if path != nil && path!.pointee == 0 { base = host.root.path }
         else { return Int32(RY_VFS_ERR_PATH) }
-        guard let dir = Darwin.opendir(base) else { return Int32(RY_VFS_ERR_NOENT) }
-        defer { Darwin.closedir(dir) }
+        guard let names = try? host.fm.contentsOfDirectory(atPath: base) else {
+            return Int32(RY_VFS_ERR_NOENT)
+        }
         var count: Int32 = 0
-        while let ent = Darwin.readdir(dir), count < Int32(cap) {
-            let name = withUnsafePointer(to: &ent.pointee.d_name) { ptr in
-                String(cString: UnsafeRawPointer(ptr).assumingMemoryBound(to: CChar.self))
-            }
-            if name == "." || name == ".." { continue }
+        for name in names.sorted() where count < Int32(cap) {
             let idx = Int(count)
-            var st = stat()
             let child = (base as NSString).appendingPathComponent(name)
-            let isDir = Darwin.stat(child, &st) == 0 &&
-                        (st.st_mode & mode_t(S_IFMT)) == mode_t(S_IFDIR)
+            let attrs = try? host.fm.attributesOfItem(atPath: child)
+            let isDir = (attrs?[.type] as? FileAttributeType) == .typeDirectory
+            let size = (attrs?[.size] as? NSNumber)?.uint64Value ?? 0
             memset(&out[idx], 0, MemoryLayout<RyVfsEntry>.size)
             out[idx].is_dir = isDir ? 1 : 0
-            out[idx].size = Darwin.stat(child, &st) == 0 ? UInt64(st.st_size) : 0
+            out[idx].size = size
             withUnsafeMutablePointer(to: &out[idx].name) { ptr in
                 let dst = UnsafeMutableRawPointer(ptr).assumingMemoryBound(to: CChar.self)
                 let bytes = Array(name.utf8.prefix(127))

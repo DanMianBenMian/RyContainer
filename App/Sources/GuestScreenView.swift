@@ -51,15 +51,15 @@ struct GuestScreenView: View {
                                     let p = guestPoint(value.location, in: geo.size)
                                     if !touchDown {
                                         touchDown = true
-                                        ry_engine_desktop_touch(p.x, p.y, RY_TOUCH_DOWN, 1)
+                                        ry_engine_desktop_touch(UInt32(p.x), UInt32(p.y), RY_TOUCH_DOWN, 1)
                                     } else {
-                                        ry_engine_desktop_touch(p.x, p.y, RY_TOUCH_MOVE, 1)
+                                        ry_engine_desktop_touch(UInt32(p.x), UInt32(p.y), RY_TOUCH_MOVE, 1)
                                     }
                                 }
                                 .onEnded { value in
                                     let p = guestPoint(value.location, in: geo.size)
                                     touchDown = false
-                                    ry_engine_desktop_touch(p.x, p.y, RY_TOUCH_UP, 1)
+                                    ry_engine_desktop_touch(UInt32(p.x), UInt32(p.y), RY_TOUCH_UP, 1)
                                 }
                         )
                 }
@@ -69,17 +69,17 @@ struct GuestScreenView: View {
         .onReceive(timer) { _ in refresh() }
     }
 
-    private func guestPoint(_ p: CGPoint, in size: CGSize) -> (UInt32, UInt32) {
+    private func guestPoint(_ p: CGPoint, in size: CGSize) -> CGPoint {
         let fw = CGFloat(ry_engine_fb_width())
         let fh = CGFloat(ry_engine_fb_height())
-        guard fw > 0, fh > 0 else { return (0, 0) }
+        guard fw > 0, fh > 0 else { return .zero }
         let scale = min(size.width / fw, size.height / fh)
-        guard scale > 0 else { return (0, 0) }
+        guard scale > 0 else { return .zero }
         let ox = (size.width - fw * scale) * 0.5
         let oy = (size.height - fh * scale) * 0.5
         let x = min(max((p.x - ox) / scale, 0), fw - 1)
         let y = min(max((p.y - oy) / scale, 0), fh - 1)
-        return (UInt32(x), UInt32(y))
+        return CGPoint(x: x, y: y)
     }
 
     private func refresh() {

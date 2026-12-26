@@ -93,7 +93,7 @@ enum RyEngineHost {
         guard let p else { lenOut?.pointee = 0; return nil }
         // Length is cached alongside the pointer in guestIPALengths.
         lenOut?.pointee = guestIPALengths[app.id] ?? 0
-        return p.assumingMemoryBound(to: UInt8.self)
+        return UnsafePointer(p.assumingMemoryBound(to: UInt8.self))
     }
     static var guestIPALengths: [String: UInt64] = [:]
 
@@ -148,10 +148,11 @@ enum RyEngineHost {
                 iconPtr = p
             }
             let name = app.name.isEmpty ? app.id : app.name
-            name.withCString { cname in
-                ry_engine_desktop_add_app(index, cname, 0x5856d6ffu,
-                                          0x80000000u + index,
-                                          iconPtr?.assumingMemoryBound(to: UInt8.self))
+            let color: UInt32 = 0x5856d6ff
+            let appID: UInt32 = 0x80000000 + index
+            let cIcon: UnsafePointer<UInt8>? = iconPtr.map { UnsafePointer($0.assumingMemoryBound(to: UInt8.self)) }
+            _ = name.withCString { cname in
+                ry_engine_desktop_add_app(index, cname, color, appID, cIcon)
             }
             let ipaURL = GuestData.shared.appDir(for: app.id).appendingPathComponent("Source.ipa")
             if let data = try? Data(contentsOf: ipaURL, options: .mappedIfSafe), !data.isEmpty {
