@@ -18,9 +18,13 @@
 #include "ry_app_loader.h"
 #include "ry_zip.h"
 
-#define FAT_MAGIC      0xcafebau
+/* Mach-O magic constants. On a little-endian host, the on-disk big-endian
+ * fat header `ca fe ba be` reads as 0xbebafeca (FAT_CIGAM), and `ca fe ba bf`
+ * reads as 0xbfbafeca (FAT_CIGAM_64). */
+#define FAT_MAGIC      0xcafebabeu
 #define FAT_MAGIC_64   0xcafebabfu
 #define FAT_CIGAM      0xbebafecau
+#define FAT_CIGAM_64   0xbfbafecau
 #define MH_MAGIC_64    0xfeedfacfu
 #define MH_CIGAM_64    0xcffaedfeu
 #define CPU_TYPE_ARM64 0x0100000cu
@@ -36,7 +40,7 @@
 #define LC_LOAD_UPWARD_DYLIB        (0x23u | LC_REQ_DYLD)
 #define LC_DYLD_CHAINED_FIXUPS      (0x34u | LC_REQ_DYLD)
 
-#define RY_APP_MAX_FILE 256ull * 1024 * 1024
+#define RY_APP_MAX_FILE 1024ull * 1024 * 1024
 
 typedef struct {
     uint32_t magic, cputype, cpusubtype, filetype;
@@ -53,6 +57,11 @@ typedef struct {
 typedef struct {
     uint32_t cputype, cpusubtype, offset, size, align;
 } FatArch;
+typedef struct {
+    uint32_t cputype, cpusubtype;
+    uint64_t offset, size;
+    uint32_t align, reserved;
+} FatArch64;
 
 static uint32_t rd32(const uint8_t *p) {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8)
@@ -64,6 +73,9 @@ static uint64_t rd64(const uint8_t *p) {
 static uint32_t rd32be(const uint8_t *p) {
     return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16)
          | ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+}
+static uint64_t rd64be(const uint8_t *p) {
+    return ((uint64_t)rd32be(p) << 32) | (uint64_t)rd32be(p + 4);
 }
 static uint16_t rd16(const uint8_t *p) {
     return (uint16_t)(p[0] | (p[1] << 8));
@@ -83,38 +95,48 @@ static void set_diag(char *diag, size_t cap, const char *s) {
     diag[n] = 0;
 }
 
-/* Select the arm64 slice from a thin or fat Mach-O. */
+/* Select the arm64 slice from a thin or fat (32/64-bit) Mach-O. */
 static uint64_t select_macho(const uint8_t *data, uint64_t len,
                              uint64_t *size_out, int *is_fat) {
     *is_fat = 0;
     if (len < 8) return (uint64_t)-1;
     uint32_t m = rd32(data);
-    if (m == MH_MAGIC_64 || m == MH_CIGAM_64) {
+    if (m == MH_MAGIC_64) {
+        if (len < sizeof(MachHeader64)) return (uint64_t)-1;
+        if ((int32_t)rd32(data + 4) != CPU_TYPE_ARM64) return (uint64_t)-1;
         *size_out = len;
         return 0;
     }
-    if (m != FAT_MAGIC && m != FAT_MAGIC_64 && m != FAT_CIGAM) return (uint64_t)-1;
+    int is64 = (m == FAT_MAGIC_64 || m == FAT_CIGAM_64);
+    if (m != FAT_MAGIC && m != FAT_MAGIC_64 && m != FAT_CIGAM && m != FAT_CIGAM_64)
+        return (uint64_t)-1;
     *is_fat = 1;
     uint32_t n = rd32be(data + 4);
-    if (n == 0 || n > 16 || 8 + (uint64_t)n * sizeof(FatArch) > len) return (uint64_t)-1;
+    uint64_t arch_sz = is64 ? sizeof(FatArch64) : sizeof(FatArch);
+    if (n == 0 || n > 16 || 8 + (uint64_t)n * arch_sz > len) return (uint64_t)-1;
     uint64_t fallback = 0, fallback_size = 0;
     for (uint32_t i = 0; i < n; i++) {
-        const uint8_t *p = data + 8 + i * sizeof(FatArch);
-        FatArch a;
-        a.cputype = rd32be(p);
-        a.cpusubtype = rd32be(p + 4);
-        a.offset = rd32be(p + 8);
-        a.size = rd32be(p + 12);
-        if (a.offset + a.size > len || a.size < sizeof(MachHeader64)) continue;
-        uint32_t sm = rd32(data + a.offset);
-        if (sm != MH_MAGIC_64 && sm != MH_CIGAM_64) continue;
-        if ((int32_t)a.cputype == CPU_TYPE_ARM64) {
+        const uint8_t *p = data + 8 + i * arch_sz;
+        uint32_t cputype = rd32be(p), cpusubtype = rd32be(p + 4);
+        uint64_t off, sz;
+        if (is64) {
+            off = rd64be(p + 8);
+            sz = rd64be(p + 16);
+        } else {
+            off = rd32be(p + 8);
+            sz = rd32be(p + 12);
+        }
+        if (off + sz > len || sz < sizeof(MachHeader64) || off + sizeof(MachHeader64) > len) continue;
+        uint32_t sm = rd32(data + off);
+        if (sm != MH_MAGIC_64) continue;
+        if ((int32_t)rd32(data + off + 4) != CPU_TYPE_ARM64) continue;
+        if ((int32_t)cputype == CPU_TYPE_ARM64) {
             /* Prefer plain arm64 (subtype 0) over arm64e when both exist. */
-            if ((a.cpusubtype & 0xff) == 0) {
-                *size_out = a.size;
-                return a.offset;
+            if ((cpusubtype & 0xff) == 0) {
+                *size_out = sz;
+                return off;
             }
-            if (!fallback) { fallback = a.offset; fallback_size = a.size; }
+            if (!fallback) { fallback = off; fallback_size = sz; }
         }
     }
     if (fallback) { *size_out = fallback_size; return fallback; }
@@ -405,6 +427,120 @@ int ry_app_load(const uint8_t *macho, uint64_t len, uint8_t *ram, uint64_t ram_s
     return 0;
 }
 
+/* ---------------- minimal bplist00 reader ----------------
+ * Real IPAs produced by Xcode almost always ship a binary Info.plist
+ * ("bplist00"), not XML. This reader resolves top-level and nested string
+ * values so CFBundleExecutable / CFBundleDisplayName work without Foundation. */
+typedef struct {
+    const uint8_t *data;
+    uint64_t len;
+    uint32_t offsz, refsz;
+    uint64_t count, offtab;
+} BPlist;
+
+static uint64_t bp_be(const uint8_t *p, unsigned n) {
+    uint64_t v = 0;
+    for (unsigned i = 0; i < n && i < 8; i++) v = (v << 8) | p[i];
+    return v;
+}
+
+static int bp_open(BPlist *b, const uint8_t *data, uint64_t len) {
+    memset(b, 0, sizeof(*b));
+    if (!data || len < 40 || memcmp(data, "bplist00", 8) != 0) return -1;
+    const uint8_t *tr = data + len - 32;
+    b->offsz = tr[6]; b->refsz = tr[7];
+    b->count = bp_be(tr + 8, 8);
+    b->offtab = bp_be(tr + 24, 8);
+    b->data = data; b->len = len;
+    if (b->offsz == 0 || b->offsz > 8 || b->refsz == 0 || b->refsz > 8 ||
+        b->count == 0 || b->count > 65536 ||
+        b->offtab + b->count * (uint64_t)b->offsz > len) return -1;
+    return 0;
+}
+
+static const uint8_t *bp_obj(const BPlist *b, uint64_t ref) {
+    if (ref >= b->count) return NULL;
+    uint64_t off = bp_be(b->data + b->offtab + ref * (uint64_t)b->offsz, b->offsz);
+    if (off >= b->offtab || off >= b->len) return NULL;
+    return b->data + off;
+}
+
+static int bp_uint(const BPlist *b, const uint8_t *o, uint64_t *v) {
+    (void)b;
+    if (((*o >> 4) & 0xf) != 1) return -1;
+    unsigned k = (*o & 0xf) + 1;
+    if (k > 8) return -1;
+    *v = bp_be(o + 1, k);
+    return 0;
+}
+
+static uint64_t bp_count(const BPlist *b, const uint8_t *o) {
+    uint64_t n = (uint64_t)(*o & 0xf);
+    if (n == 0xf) {
+        uint64_t v = 0;
+        if (bp_uint(b, o + 1, &v)) return 0;
+        return v;
+    }
+    return n;
+}
+
+/* Number of bytes before the object's content (keys, values, string bytes...). */
+static uint64_t bp_hdr_len(const BPlist *b, const uint8_t *o) {
+    uint8_t t = (uint8_t)((*o >> 4) & 0xf);
+    if ((*o & 0xf) == 0xf &&
+        (t == 4 || t == 5 || t == 6 || t == 8 || t == 0xa || t == 0xd)) {
+        if ((uint64_t)(o - b->data) + 2 > b->len) return 0;
+        /* int object at o+1 is 0x1n with (n+1) payload bytes */
+        return 3u + (uint64_t)(o[1] & 0xf);
+    }
+    return 1;
+}
+
+static int bp_str(const BPlist *b, const uint8_t *o, char *out, size_t cap) {
+    if (!o || !out || !cap) return -1;
+    uint8_t t = (uint8_t)((*o >> 4) & 0xf);
+    if (t != 5 && t != 6) return -1;
+    uint64_t n = bp_count(b, o), h = bp_hdr_len(b, o);
+    if (!h || !n || n > 4096 || (uint64_t)(o - b->data) + h + n > b->len) return -1;
+    const uint8_t *p = o + h;
+    size_t w = 0;
+    if (t == 5) {
+        for (uint64_t i = 0; i < n && w + 1 < cap; i++)
+            out[w++] = (p[i] < 0x80) ? (char)p[i] : '?';
+    } else {
+        for (uint64_t i = 0; i + 1 < n && w + 1 < cap; i += 2) {
+            uint16_t c = (uint16_t)((p[i] << 8) | p[i + 1]);
+            out[w++] = (c < 0x80) ? (char)c : '?';
+        }
+    }
+    out[w] = 0;
+    return (int)w;
+}
+
+/* Finds any dictionary key `key` whose value is a string (dicts may be nested). */
+static int bp_find_key_string(const BPlist *b, const char *key,
+                              char *out, size_t cap) {
+    if (!b || !key || !out || !cap) return -1;
+    for (uint64_t i = 0; i < b->count; i++) {
+        const uint8_t *o = bp_obj(b, i);
+        if (!o || (((*o >> 4) & 0xf) != 0xd)) continue;   /* dict */
+        uint64_t n = bp_count(b, o), h = bp_hdr_len(b, o);
+        if (!h || !n || n > 4096 ||
+            (uint64_t)(o - b->data) + h + 2 * n * (uint64_t)b->refsz > b->len) continue;
+        const uint8_t *kp = o + h;
+        const uint8_t *vp = kp + n * (uint64_t)b->refsz;
+        for (uint64_t k = 0; k < n; k++) {
+            const uint8_t *ko = bp_obj(b, bp_be(kp + k * (uint64_t)b->refsz, (unsigned)b->refsz));
+            if (!ko) continue;
+            char ks[256];
+            if (bp_str(b, ko, ks, sizeof(ks)) <= 0 || strcmp(ks, key) != 0) continue;
+            const uint8_t *vo = bp_obj(b, bp_be(vp + k * (uint64_t)b->refsz, (unsigned)b->refsz));
+            if (vo && bp_str(b, vo, out, cap) > 0) return 0;
+        }
+    }
+    return -1;
+}
+
 /* ---------------- IPA extraction ---------------- */
 
 /* Find the ".app/" directory prefix of the first Payload/<name>.app/Info.plist. */
@@ -423,16 +559,25 @@ static int find_app_prefix(const RyZip *z, char *prefix, size_t cap) {
     return -1;
 }
 
-/* XML plist CFBundleExecutable lookup; binary plist falls back to Mach-O scan. */
-static void xml_exec_name(const uint8_t *buf, uint64_t len, char *out, size_t cap) {
+/* XML plist string lookup for a given <key>. */
+static int xml_plist_string(const uint8_t *buf, uint64_t len,
+                            const char *key, char *out, size_t cap) {
+    if (!buf || !key || !out || !cap) return -1;
     const char *s = (const char *)buf;
-    const char *key = "<key>CFBundleExecutable</key>";
-    for (uint64_t i = 0; i + 30 < len; i++) {
-        if (memcmp(s + i, key, 29) != 0) continue;
-        uint64_t p = i + 29;
+    size_t kl = strlen(key);
+    char ktag[128];
+    if (kl + 13 >= sizeof(ktag)) return -1;
+    memcpy(ktag, "<key>", 5);
+    memcpy(ktag + 5, key, kl);
+    memcpy(ktag + 5 + kl, "</key>", 7);
+    ktag[5 + kl + 7] = 0;
+    size_t tl = strlen(ktag);
+    for (uint64_t i = 0; i + tl < len; i++) {
+        if (memcmp(s + i, ktag, tl) != 0) continue;
+        uint64_t p = i + tl;
         const char *tag = "<string>";
         while (p + 8 < len && memcmp(s + p, tag, 8) != 0) p++;
-        if (p + 8 >= len) return;
+        if (p + 8 >= len) return -1;
         p += 8;
         uint64_t q = p;
         while (q < len && s[q] != '<') q++;
@@ -440,9 +585,20 @@ static void xml_exec_name(const uint8_t *buf, uint64_t len, char *out, size_t ca
         if (n && n < cap) {
             memcpy(out, s + p, n);
             out[n] = 0;
-            return;
+            return 0;
         }
     }
+    return -1;
+}
+
+/* Reads a string value from either a binary or XML Info.plist. */
+static int plist_string(const uint8_t *buf, uint64_t len,
+                        const char *key, char *out, size_t cap) {
+    BPlist b;
+    if (bp_open(&b, buf, len) == 0) {
+        if (bp_find_key_string(&b, key, out, cap) == 0) return 0;
+    }
+    return xml_plist_string(buf, len, key, out, cap);
 }
 
 static uint8_t *read_entry(const RyZip *z, uint32_t index, uint64_t *out_len) {
@@ -457,6 +613,14 @@ static uint8_t *read_entry(const RyZip *z, uint32_t index, uint64_t *out_len) {
     return buf;
 }
 
+static int looks_like_macho(const uint8_t *m, uint64_t len) {
+    if (!m || len < 8) return 0;
+    uint32_t magic = rd32(m);
+    return magic == MH_MAGIC_64 || magic == MH_CIGAM_64 ||
+           magic == FAT_MAGIC || magic == FAT_MAGIC_64 ||
+           magic == FAT_CIGAM || magic == FAT_CIGAM_64;
+}
+
 static int find_executable(const RyZip *z, const char *prefix,
                            uint8_t **macho_out, uint64_t *len_out,
                            char *exec_name, size_t exec_cap) {
@@ -469,7 +633,7 @@ static int find_executable(const RyZip *z, const char *prefix,
             if (pl) {
                 char want[128];
                 memset(want, 0, sizeof(want));
-                xml_exec_name(pl, plen, want, sizeof(want));
+                plist_string(pl, plen, "CFBundleExecutable", want, sizeof(want));
                 free(pl);
                 if (want[0]) {
                     char full[640];
@@ -477,7 +641,7 @@ static int find_executable(const RyZip *z, const char *prefix,
                         int ei = ry_zip_find(z, full, NULL);
                         if (ei >= 0) {
                             uint8_t *m = read_entry(z, (uint32_t)ei, len_out);
-                            if (m) {
+                            if (m && looks_like_macho(m, *len_out)) {
                                 *macho_out = m;
                                 if (exec_name && exec_cap) {
                                     size_t n = strlen(want);
@@ -487,6 +651,7 @@ static int find_executable(const RyZip *z, const char *prefix,
                                 }
                                 return 0;
                             }
+                            free(m);
                         }
                     }
                 }
@@ -503,9 +668,7 @@ static int find_executable(const RyZip *z, const char *prefix,
         if (!*rel || strchr(rel, '/')) continue;
         uint8_t *m = read_entry(z, i, len_out);
         if (!m) continue;
-        uint32_t magic = rd32(m);
-        if (magic == MH_MAGIC_64 || magic == MH_CIGAM_64 ||
-            magic == FAT_MAGIC || magic == FAT_MAGIC_64 || magic == FAT_CIGAM) {
+        if (looks_like_macho(m, *len_out)) {
             *macho_out = m;
             if (exec_name && exec_cap) {
                 size_t k = strlen(rel);
@@ -544,7 +707,14 @@ int ry_app_inspect_ipa(const uint8_t *ipa, uint64_t len, RyAppInfo *out,
     int rc = ipa_extract_macho(ipa, len, &m, &mlen, exec_name, exec_cap, diag, diag_cap);
     if (rc) return rc;
     rc = ry_app_inspect(m, mlen, out);
-    if (rc && diag && diag_cap) set_diag(diag, diag_cap, "可执行文件不是有效的 arm64 Mach-O");
+    if (rc && diag && diag_cap) {
+        char msg[160];
+        snprintf(msg, sizeof(msg), "可执行文件不是有效的 arm64 Mach-O（magic=0x%08x, exec=%s, size=%llu）",
+                 mlen >= 4 ? rd32(m) : 0u,
+                 exec_name && exec_cap ? exec_name : "?",
+                 (unsigned long long)mlen);
+        set_diag(diag, diag_cap, msg);
+    }
     free(m);
     return rc;
 }
@@ -559,4 +729,166 @@ int ry_app_load_ipa(const uint8_t *ipa, uint64_t len, uint8_t *ram, uint64_t ram
     rc = ry_app_load(m, mlen, ram, ram_size, load_base, out, diag, diag_cap);
     free(m);
     return rc;
+}
+
+/* Reads display name and bundle ID from the app's Info.plist (XML or binary). */
+int ry_app_meta_from_ipa(const uint8_t *ipa, uint64_t len,
+                         char *display_name, size_t name_cap,
+                         char *bundle_id, size_t id_cap) {
+    if (display_name && name_cap) display_name[0] = 0;
+    if (bundle_id && id_cap) bundle_id[0] = 0;
+    if (!ipa || !display_name || !name_cap) return -1;
+    RyZip *z = ry_zip_open(ipa, len);
+    if (!z) return -1;
+    char prefix[512];
+    int rc = find_app_prefix(z, prefix, sizeof(prefix));
+    if (rc) { ry_zip_close(z); return -1; }
+    char plist_path[512];
+    if (snprintf(plist_path, sizeof(plist_path), "%sInfo.plist", prefix) >= (int)sizeof(plist_path)) {
+        ry_zip_close(z); return -1;
+    }
+    int pi = ry_zip_find(z, plist_path, NULL);
+    if (pi < 0) { ry_zip_close(z); return -1; }
+    uint64_t plen = 0;
+    uint8_t *pl = read_entry(z, (uint32_t)pi, &plen);
+    ry_zip_close(z);
+    if (!pl) return -1;
+    const char *keys[] = { "CFBundleDisplayName", "CFBundleName", "CFBundleExecutable" };
+    for (uint32_t i = 0; i < 3; i++) {
+        if (plist_string(pl, plen, keys[i], display_name, name_cap) == 0 &&
+            display_name[0]) break;
+    }
+    if (bundle_id && id_cap)
+        plist_string(pl, plen, "CFBundleIdentifier", bundle_id, id_cap);
+    free(pl);
+    return display_name[0] ? 0 : -1;
+}
+
+/* ---------------- App icon extraction ---------------- */
+
+/* Xcode-compiled IPAs use Apple's CgBI PNG layout: a private 4-byte "CgBI"
+ * chunk precedes IHDR. iOS UIImage decodes it natively, so locate IHDR by
+ * scanning the leading chunks and return the PNG bytes untouched. */
+static int is_png(const uint8_t *d, uint64_t n) {
+    return d && n >= 32 && memcmp(d, "\x89PNG\r\n\x1a\n", 8) == 0;
+}
+
+static uint32_t png_square_dim(const uint8_t *d) {
+    if (!is_png(d, 64)) return 0;
+    for (uint64_t p = 8; p + 16 <= 64; p += 4) {
+        if (memcmp(d + p, "IHDR", 4) == 0) {
+            uint32_t w = rd32be(d + p + 4), h = rd32be(d + p + 8);
+            return (w == h) ? w : 0;
+        }
+    }
+    return 0;
+}
+
+static int icon_score(const char *name, uint32_t dim, int from_car) {
+    if (!dim || dim < 40 || dim > 1024) return -1;
+    int known = (dim == 60 || dim == 76 || dim == 83 || dim == 120 ||
+                 dim == 152 || dim == 167 || dim == 180 || dim == 1024 ||
+                 dim == 128 || dim == 256 || dim == 512);
+    if (!known) return -1;
+    const char *base = name;
+    for (const char *p = name; *p; p++) if (*p == '/') base = p + 1;
+    int named = (strstr(base, "AppIcon") || strstr(base, "appicon") ||
+                 strstr(base, "Icon") || strstr(base, "icon") ||
+                 strstr(name, ".appiconset/"));
+    if (!named && !from_car) return -1;
+    int s = from_car ? 40 : 100;
+    if (strstr(base, "~ipad")) s += 30;
+    if (strstr(base, "@3x")) s += 25;
+    else if (strstr(base, "@2x")) s += 15;
+    if (dim == 167 || dim == 152 || dim == 180 || dim == 120) s += 20;
+    if (dim == 1024) s -= 20;
+    if (strstr(base, "60x60") || strstr(base, "76x76") || strstr(base, "83.5x83.5")) s += 10;
+    if (strstr(base, "marketing")) s -= 30;
+    return s;
+}
+
+/* Extracts the best app icon PNG from the IPA. *png_out is malloc'd; caller
+ * must free it. Returns 0 on success, -1 when no icon was found. */
+int ry_app_icon_from_ipa(const uint8_t *ipa, uint64_t len,
+                         uint8_t **png_out, uint64_t *png_len,
+                         char *name_out, size_t name_cap) {
+    if (png_out) *png_out = NULL;
+    if (png_len) *png_len = 0;
+    if (name_out && name_cap) name_out[0] = 0;
+    if (!ipa || !png_out || !png_len) return -1;
+    RyZip *z = ry_zip_open(ipa, len);
+    if (!z) return -1;
+    char prefix[512];
+    if (find_app_prefix(z, prefix, sizeof(prefix))) { ry_zip_close(z); return -1; }
+
+    int best = -1, best_score = -1;
+    uint32_t best_dim = 0;
+    uint8_t *best_buf = NULL;
+    uint64_t best_len = 0;
+    int car_index = -1;
+    size_t plen = strlen(prefix);
+
+    for (uint32_t i = 0; i < ry_zip_count(z); i++) {
+        const char *n = ry_zip_name(z, i);
+        if (!n || strncmp(n, prefix, plen) != 0) continue;
+        uint64_t us = ry_zip_uncompressed_size(z, i);
+        if (strstr(n + plen, "Assets.car") && us <= 32ull * 1024 * 1024) {
+            car_index = (int)i;
+            continue;
+        }
+        const char *rel = n + plen;
+        if (strstr(rel, "/") && !strstr(rel, ".appiconset/")) continue;
+        if (us < 24 || us > 8ull * 1024 * 1024) continue;
+        uint8_t *buf = read_entry(z, i, &us);
+        if (!buf) continue;
+        if (is_png(buf, us)) {
+            uint32_t dim = png_square_dim(buf);
+            int sc = icon_score(n, dim, 0);
+            if (sc > best_score || (sc == best_score && sc > 0 && dim > best_dim)) {
+                free(best_buf);
+                best_buf = buf; best_len = us; best = (int)i;
+                best_score = sc; best_dim = dim;
+            } else {
+                free(buf);
+            }
+        } else {
+            free(buf);
+        }
+    }
+
+    /* Fallback: compiled asset catalogs sometimes carry the app icon as a
+     * standalone PNG chunk inside Assets.car. */
+    if (best_score < 0 && car_index >= 0) {
+        uint64_t us = ry_zip_uncompressed_size(z, (uint32_t)car_index);
+        uint8_t *car = read_entry(z, (uint32_t)car_index, &us);
+        if (car) {
+            for (uint64_t off = 0; off + 24 <= us; off += 4) {
+                if (!is_png(car + off, us - off)) continue;
+                uint32_t dim = png_square_dim(car + off);
+                int sc = icon_score("Assets.car/AppIcon", dim, 1);
+                if (sc > best_score || (sc == best_score && sc > 0 && dim > best_dim)) {
+                    uint64_t tail = us - off;
+                    for (uint64_t q = off + 8; q + 8 <= us; q++) {
+                        if (memcmp(car + q, "IEND", 4) == 0) { tail = q + 8 - off; break; }
+                    }
+                    if (tail > 4ull * 1024 * 1024) tail = 4ull * 1024 * 1024;
+                    uint8_t *copy = (uint8_t *)malloc((size_t)tail);
+                    if (copy) {
+                        memcpy(copy, car + off, (size_t)tail);
+                        free(best_buf);
+                        best_buf = copy; best_len = tail; best = car_index;
+                        best_score = sc; best_dim = dim;
+                    }
+                }
+            }
+            free(car);
+        }
+    }
+    ry_zip_close(z);
+    if (best_score < 0 || !best_buf) { free(best_buf); return -1; }
+    *png_out = best_buf;
+    *png_len = best_len;
+    if (name_out && name_cap) snprintf(name_out, name_cap, "Icon.png");
+    (void)best;
+    return 0;
 }

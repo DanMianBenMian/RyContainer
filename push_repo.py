@@ -128,12 +128,12 @@ def main():
     new_tree = api(f'/repos/{REPO}/git/trees', 'POST',
                    {'base_tree': base_tree, 'tree': tree})
     commit = api(f'/repos/{REPO}/git/commits', 'POST', {
-        'message': 'fix: asCopy:true actually used (single-select RyConsole DocPicker), boot gate\n\n'
-                   '- AppMenuView called DocPicker.present(asCopy:false, multi:true), overriding\n'
-                   '  the RyConsole default asCopy:true; now byte-identical DocPicker + no-arg call\n'
-                   '- remove multi-select as requested; validate .ipa extension in caller\n'
-                   '- ry_engine_boot_ready requires 50M insns + settled PC (kernel spins early)\n'
-                   '- show "内核启动中…" while booting; remove IPSW text from status message\n',
+        'message': 'fix: real IPA binary plist + fat64 Mach-O, extract real App icons\n\n'
+                   '- add minimal bplist00 parser for CFBundleExecutable / CFBundleDisplayName\n'
+                   '- fix FAT_MAGIC_64 magic (0xbfbafeca LE) + 64-bit fat_arch slice selection\n'
+                   '- raise max executable size to 1 GiB, detailed magic diagnostic\n'
+                   '- extract best AppIcon PNG (incl. Apple CgBI PNGs + Assets.car fallback)\n'
+                   '- GuestData stores Icon.png and real display name; AppIconView in list & desktop\n',
         'tree': new_tree['sha'],
         'parents': [base_sha],
     })

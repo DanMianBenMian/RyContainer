@@ -17,6 +17,7 @@ fi
 if [ ! -f kc_embed.obj ]; then
   "$CLANG" --target=x86_64-pc-windows-msvc -c kc_embed.S -o kc_embed.obj
 fi
+"$CLANG" --target=x86_64-pc-windows-msvc -c chkstk.S -o chkstk.obj
 
 HARNESS="${RY_HARNESS:-kc_full}"
 if [ "$HARNESS" = "app_harness" ]; then
@@ -45,6 +46,7 @@ done
   -c "$HARNESS.c" -o "$HARNESS.obj"
 
 OBJS="$HARNESS.obj kernel32.lib"
+if [ "$HARNESS" = "app_harness" ]; then OBJS="$OBJS chkstk.obj"; fi
 if [ "$HARNESS" = "kc_full" ]; then OBJS="$OBJS kc_embed.obj"; fi
 for f in $MODS; do OBJS="$OBJS $f.obj"; done
 # shellcheck disable=SC2086

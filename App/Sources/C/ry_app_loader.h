@@ -69,6 +69,18 @@ int ry_app_load_ipa(const uint8_t *ipa, uint64_t len, uint8_t *ram, uint64_t ram
                     uint64_t load_base, RyAppLoad *out, char *exec_name, size_t exec_cap,
                     char *diag, size_t diag_cap);
 
+/* Reads CFBundleDisplayName / CFBundleName / CFBundleIdentifier from Info.plist
+ * (supports both XML and binary bplist00). */
+int ry_app_meta_from_ipa(const uint8_t *ipa, uint64_t len,
+                         char *display_name, size_t name_cap,
+                         char *bundle_id, size_t id_cap);
+
+/* Extracts the best app icon PNG from the IPA. *png_out is malloc'd; free it
+ * after use. Returns 0 on success, -1 if no icon is present. */
+int ry_app_icon_from_ipa(const uint8_t *ipa, uint64_t len,
+                         uint8_t **png_out, uint64_t *png_len,
+                         char *name_out, size_t name_cap);
+
 #ifdef __cplusplus
 }
 #endif

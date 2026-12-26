@@ -8,6 +8,7 @@ struct InstalledApp: Codable, Identifiable, Equatable, Sendable {
     let ipaName: String
     let size: Int64
     let installedAt: Date
+    let iconFile: String?
 }
 
 struct FileItem: Identifiable, Equatable, Sendable {
@@ -96,16 +97,52 @@ final class GuestData: ObservableObject {
         let attrs = try? fm.attributesOfItem(atPath: url.path)
         let fileSize = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
         let stem = url.deletingPathExtension().lastPathComponent
-        // App identity comes from the IPA filename for now; the minimal host
-        // will parse Info.plist once guest userspace starts.
+        // App identity comes from the IPA filename (stable across renames of
+        // the display name); CFBundleDisplayName and the icon come from Info.plist.
         let appID = sanitizeID("app.\(stem)")
-        let displayName = stem
+        var displayName = stem
+        var iconFile: String? = nil
+        var pendingIcon: Data? = nil
+
+        // Memory-map the IPA once so metadata and icon extraction only touch
+        // the few small ZIP entries they need, even for 300+ MB IPAs.
+        let mapped = try? Data(contentsOf: url, options: .mappedIfSafe)
+        mapped?.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress, raw.count > 0 else { return }
+            let length = UInt64(raw.count)
+            var nameBuf = [CChar](repeating: 0, count: 256)
+            var idBuf = [CChar](repeating: 0, count: 256)
+            let metaRC = nameBuf.withUnsafeMutableBufferPointer { np in
+                idBuf.withUnsafeMutableBufferPointer { ip in
+                    ry_app_meta_from_ipa(base, length, np.baseAddress, np.count,
+                                         ip.baseAddress, ip.count)
+                }
+            }
+            if metaRC == 0 {
+                let decoded = String(cString: nameBuf)
+                if !decoded.isEmpty { displayName = decoded }
+            }
+            var pngOut: UnsafeMutablePointer<UInt8>? = nil
+            var pngLen: UInt64 = 0
+            var iconName = [CChar](repeating: 0, count: 128)
+            let iconRC = iconName.withUnsafeMutableBufferPointer { np in
+                ry_app_icon_from_ipa(base, length, &pngOut, &pngLen, np.baseAddress, np.count)
+            }
+            defer { if let p = pngOut { free(p) } }
+            if iconRC == 0, let p = pngOut, pngLen > 32, pngLen < 16 * 1024 * 1024 {
+                iconFile = "Icon.png"
+                pendingIcon = Data(bytes: p, count: Int(pngLen))
+            }
+        }
 
         let dir = appDir(for: appID)
         do {
             try fm.createDirectory(at: dir, withIntermediateDirectories: true)
             try fm.createDirectory(at: documentsURL(for: appID), withIntermediateDirectories: true)
             try fm.createDirectory(at: libraryURL(for: appID), withIntermediateDirectories: true)
+            if let iconFile, let pendingIcon {
+                try pendingIcon.write(to: dir.appendingPathComponent(iconFile), options: .atomic)
+            }
             let dest = dir.appendingPathComponent("Source.ipa")
             if fm.fileExists(atPath: dest.path) {
                 try fm.removeItem(at: dest)
@@ -116,15 +153,20 @@ final class GuestData: ObservableObject {
         }
 
         let entry = InstalledApp(id: appID, name: displayName, ipaName: url.lastPathComponent,
-                                 size: fileSize, installedAt: Date())
+                                 size: fileSize, installedAt: Date(), iconFile: iconFile)
         lock.lock()
         apps.removeAll { $0.id == appID }
         apps.insert(entry, at: 0)
         let encoded = try? JSONEncoder().encode(apps)
         lock.unlock()
         if let encoded { try? encoded.write(to: manifestURL, options: .atomic) }
-        RyLog.log("vfs", "imported IPA \(url.lastPathComponent) -> \(appID) (\(displayName))")
+        RyLog.log("vfs", "imported IPA \(url.lastPathComponent) -> \(appID) (\(displayName)) icon=\(iconFile ?? "none")")
         return .success(entry)
+    }
+
+    func iconURL(for app: InstalledApp) -> URL? {
+        guard let iconFile else { return nil }
+        return appDir(for: app.id).appendingPathComponent(iconFile)
     }
 
     func removeApp(_ app: InstalledApp) {

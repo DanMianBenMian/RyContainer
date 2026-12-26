@@ -104,14 +104,8 @@ struct DesktopView: View {
         } label: {
             VStack(spacing: 8) {
                 ZStack(alignment: .topTrailing) {
-                    RoundedRectangle(cornerRadius: 15, style: .continuous)
-                        .fill(Color(red: 0.20, green: 0.48, blue: 0.92))
-                        .frame(width: 64, height: 64)
-                        .overlay(
-                            Text(String(app.name.prefix(1)).uppercased())
-                                .font(.system(size: 26, weight: .semibold))
-                                .foregroundStyle(.white)
-                        )
+                    AppIconView(app: app, size: 64)
+                        .shadow(color: .black.opacity(0.22), radius: 5, y: 2)
                     if isActive || isMinimized {
                         Circle()
                             .fill(isActive ? Color.green : Color.orange)

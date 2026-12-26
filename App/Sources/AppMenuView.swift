@@ -183,14 +183,7 @@ struct AppMenuView: View {
             } else {
                 ForEach(data.apps) { app in
                     HStack(spacing: 12) {
-                        RoundedRectangle(cornerRadius: 11, style: .continuous)
-                            .fill(Theme.accentDim)
-                            .frame(width: 44, height: 44)
-                            .overlay(
-                                Image(systemName: "app.fill")
-                                    .font(.system(size: 21))
-                                    .foregroundStyle(Theme.accent)
-                            )
+                        AppIconView(app: app, size: 44)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(app.name)
                                 .font(.subheadline.weight(.medium))

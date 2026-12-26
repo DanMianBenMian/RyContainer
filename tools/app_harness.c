@@ -13,7 +13,7 @@ size_t strlen(const char *s) { size_t n = 0; while (s[n]) n++; return n; }
 char *strncpy(char *d, const char *s, size_t n) { size_t i = 0; for (; i < n && s[i]; i++) d[i] = s[i]; for (; i < n; i++) d[i] = 0; return d; }
 char *strstr(const char *h, const char *n) { if (!*n) return (char *)h; for (; *h; h++) { const char *a = h, *b = n; while (*a && *b && *a == *b) { a++; b++; } if (!*b) return (char *)h; } return 0; }
 char *strchr(const char *s, int c) { for (; *s; s++) if (*s == (char)c) return (char *)s; return 0; }
-static uint8_t g_heap[48 * 1024 * 1024];
+static uint8_t g_heap[128 * 1024 * 1024];
 static size_t ho = 0;
 static uint8_t g_ram[1536 * 1024 * 1024];
 void *calloc(size_t n, size_t s) {
@@ -27,7 +27,6 @@ void *malloc(size_t n) { return calloc(n, 1); }
 void free(void *p) { (void)p; }
 double ldexp(double x, int n) { double r = 1; if (n > 0) for (int i = 0; i < n; i++) r *= 2; else for (int i = 0; i < n; i++) r *= 0.5; return x * r; }
 int _fltused = 0; int isnan(double x) { return x != x; }
-void __chkstk(void) {}
 
 typedef void *HANDLE;
 extern HANDLE GetStdHandle(int);
@@ -43,7 +42,7 @@ static HANDLE g_out;
 static void puts_(const char *s) { unsigned long n = 0; WriteFile(g_out, s, (unsigned long)strlen(s), &n, 0); }
 static void putc_(char c) { unsigned long n = 0; WriteFile(g_out, &c, 1, &n, 0); }
 static void hex64(uint64_t v) { const char *H = "0123456789abcdef"; char b[19]; b[0] = '0'; b[1] = 'x'; for (int i = 0; i < 16; i++) b[2 + i] = H[(v >> (60 - 4 * i)) & 0xf]; b[18] = 0; puts_(b); }
-static void dec(long long v) { char b[24]; int i = 24; b[--i] = 0; unsigned long long u = (unsigned long long)v; if (!u) b[--i] = '0'; while (u) { b[--i] = '0' + u % 10; u /= 10; } puts_(b + i); }
+static void dec(long long v) { char b[24]; int i = 24; b[--i] = 0; int neg = v < 0; unsigned long long u = neg ? (unsigned long long)(-v) : (unsigned long long)v; if (!u) b[--i] = '0'; while (u) { b[--i] = '0' + u % 10; u /= 10; } if (neg) b[--i] = '-'; puts_(b + i); }
 
 static int vfmt(char *dst, size_t cap, const char *fmt, va_list ap) {
     size_t o = 0;
@@ -191,6 +190,75 @@ int main(void) {
         puts_(" cryptid="); dec(ri.encrypted); puts_(" dylibs="); dec(ri.dylib_count);
         puts_(" fixups="); dec((long long)ri.chained_pointers); puts_(" diag="); puts_(rdiag); putc_('\n');
         check(rrc == 0, "real RyBox.ipa inspect");
+        check(strcmp(exec, "RyBox") == 0, "binary plist CFBundleExecutable == RyBox");
+        check(ri.is_fat == 0 && ri.cpu_type == 0x0100000c, "real IPA arm64 slice");
+        char dname[256], bid[256];
+        memset(dname, 0, sizeof(dname)); memset(bid, 0, sizeof(bid));
+        check(ry_app_meta_from_ipa(g_ipa, real_len, dname, sizeof(dname), bid, sizeof(bid)) == 0,
+              "real IPA meta from binary plist");
+        puts_("meta name="); puts_(dname); puts_(" id="); puts_(bid); putc_('\n');
+        check(strcmp(bid, "ai.flex.rybox") == 0 || bid[0] != 0, "bundle id present");
+        uint8_t *icon = 0; uint64_t icon_len = 0; char icon_name[128];
+        int ic = ry_app_icon_from_ipa(g_ipa, real_len, &icon, &icon_len, icon_name, sizeof(icon_name));
+        puts_("icon rc="); dec(ic); puts_(" len="); dec((long long)icon_len); putc_('\n');
+        check(ic == 0 && icon_len > 100 && icon && icon[0] == 0x89, "RyBox icon PNG extracted");
+        /* CgBI PNGs put IHDR after the private CgBI chunk; scan for it. */
+        uint32_t icon_dim = 0;
+        if (icon_len >= 64 && memcmp(icon, "\x89PNG\r\n\x1a\n", 8) == 0) {
+            for (uint64_t p = 8; p + 16 <= 64; p += 4) {
+                if (memcmp(icon + p, "IHDR", 4) == 0) {
+                    icon_dim = ((uint32_t)icon[p + 4] << 24) |
+                               ((uint32_t)icon[p + 5] << 16) |
+                               ((uint32_t)icon[p + 6] << 8) | icon[p + 7];
+                    break;
+                }
+            }
+        }
+        check(icon_dim == 152, "RyBox iPad icon 152x152 selected");
+        free(icon);
+    }
+
+    /* FAT_MAGIC_64 + binary plist + multi-icon regression (mimics real IPAs) */
+    uint64_t fat_len = load_file("fat64_test.ipa", g_ipa, sizeof(g_ipa));
+    check(fat_len > 0, "load fat64_test.ipa");
+    if (fat_len > 0) {
+        RyAppInfo fi; char fdiag[512], fexec[128], dname[256], bid[256];
+        RyZip *fz = ry_zip_open(g_ipa, fat_len);
+        int fe = fz ? ry_zip_find(fz, "Payload/TestApp.app/TestApp", NULL) : -1;
+        uint64_t fmlen = 0;
+        if (fe >= 0 && ry_zip_read(fz, (uint32_t)fe, g_ram, 1ull << 20, &fmlen) == 0 && fmlen >= 8) {
+            uint32_t fm = (uint32_t)g_ram[0] | ((uint32_t)g_ram[1] << 8) |
+                          ((uint32_t)g_ram[2] << 16) | ((uint32_t)g_ram[3] << 24);
+            puts_("fat64 exec magic="); hex64(fm); puts_(" len="); dec((long long)fmlen); putc_('\n');
+        }
+        ry_zip_close(fz);
+        memset(fexec, 0, sizeof(fexec)); memset(fdiag, 0, sizeof(fdiag));
+        memset(dname, 0, sizeof(dname)); memset(bid, 0, sizeof(bid));
+        int frc = ry_app_inspect_ipa(g_ipa, fat_len, &fi, fexec, sizeof(fexec), fdiag, sizeof(fdiag));
+        puts_("fat64 inspect rc="); dec(frc); puts_(" exec="); puts_(fexec);
+        puts_(" diag="); puts_(fdiag); putc_('\n');
+        check(frc == 0 && strcmp(fexec, "TestApp") == 0, "fat64 binary plist inspect");
+        check(fi.is_fat == 1 && fi.cpu_type == 0x0100000c && fi.filetype == 2,
+              "fat64 arm64 slice selected (not arm64e)");
+        check(ry_app_meta_from_ipa(g_ipa, fat_len, dname, sizeof(dname), bid, sizeof(bid)) == 0 &&
+              strcmp(dname, "WeChatTest") == 0 && strcmp(bid, "local.testapp") == 0,
+              "fat64 meta display name + bundle id");
+        uint8_t *icon = 0; uint64_t icon_len = 0; char icon_name[128];
+        int ic = ry_app_icon_from_ipa(g_ipa, fat_len, &icon, &icon_len, icon_name, sizeof(icon_name));
+        check(ic == 0 && icon_len >= 24 && icon &&
+              (((uint32_t)icon[16] << 24) | ((uint32_t)icon[17] << 16) |
+               ((uint32_t)icon[18] << 8) | icon[19]) == 167,
+              "fat64 best iPad icon 167x167 selected");
+        free(icon);
+    }
+
+    /* Sileo.ipa: many bundled images, must still pick the real AppIcon. */
+    uint64_t sileo_len = load_file("../../ContainerApp/preinstalled/Sileo.ipa", g_ipa, sizeof(g_ipa));
+    if (sileo_len > 0) {
+        uint8_t *icon = 0; uint64_t icon_len = 0; char icon_name[128];
+        int ic = ry_app_icon_from_ipa(g_ipa, sileo_len, &icon, &icon_len, icon_name, sizeof(icon_name));
+        check(ic == 0 && icon_len > 1000 && icon && icon[0] == 0x89, "Sileo icon PNG extracted");
+        free(icon);
     }
 
     ry_engine_shutdown();
