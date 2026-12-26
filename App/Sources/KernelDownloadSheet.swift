@@ -53,20 +53,8 @@ struct KernelDownloadSheet: View {
                     .buttonStyle(.borderedProminent)
                     .disabled(kernel.downloading)
 
-                    Button {
-                        DocPicker.present(asCopy: false, allowsMultipleSelection: false) { result in
-                            if case .success(let urls) = result, let url = urls.first {
-                                kernel.installFromIPSW(from: url)
-                            }
-                        }
-                    } label: {
-                        Label("从 IPSW 提取内核", systemImage: "doc.zipper")
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(kernel.downloading)
                 } footer: {
-                    Text("下载或提取会自动校验大小与 SHA-256，完成后可关闭此页。")
+                    Text("下载完成后自动校验大小与 SHA-256，可随时关闭此页继续操作。")
                 }
             }
             .navigationTitle("获取内核")

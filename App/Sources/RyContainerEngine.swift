@@ -200,12 +200,18 @@ final class RyContainerEngine: ObservableObject {
     @Published private(set) var lastAppDiag = ""
     @Published private(set) var activeApp: InstalledApp?
 
+    /// Native desktop session state (host-drawn, not a guest SpringBoard).
+    @Published private(set) var desktopActive = false
+    @Published private(set) var activeTaskID: String?
+    @Published private(set) var minimizedTaskID: String?
+
     static let shared = RyContainerEngine()
     private var timer: Timer?
     private var lastSampleInsns: UInt64 = 0
     private var lastSampleTime = Date()
     private var epoch: UInt64 = 0
     private var stopping = false
+    private var pendingApp: InstalledApp?
 
     init() {
         timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
@@ -243,6 +249,9 @@ final class RyContainerEngine: ObservableObject {
         let e = epoch
         running = true
         activeApp = nil
+        desktopActive = true
+        activeTaskID = nil
+        minimizedTaskID = nil
         stageText = "启动内核…"
         let kcURL = KernelAssetManager.shared.kernelURLFile
         // Dedicated OS thread: an unbounded C loop must not occupy a Swift
@@ -268,6 +277,51 @@ final class RyContainerEngine: ObservableObject {
             let result = RyEngineHost.runApp(app, ipaURL: ipaURL)
             Task { @MainActor in self.finish(result: result, epoch: e) }
         }
+    }
+
+    /// Launch an app from the native desktop. If the kernel is currently
+    /// occupying the worker, stop it cooperatively first and chain the app
+    /// launch once the kernel worker finishes.
+    func launchFromDesktop(_ app: InstalledApp) {
+        desktopActive = true
+        activeTaskID = app.id
+        minimizedTaskID = nil
+        if running || stopping {
+            pendingApp = app
+            stop()
+            return
+        }
+        startApp(app)
+    }
+
+    /// Home key single tap: minimize the current task and return to desktop.
+    func minimizeTask() {
+        minimizedTaskID = activeTaskID
+        activeTaskID = nil
+        pendingApp = nil
+        desktopActive = true
+        stop()
+        stageText = "已最小化任务"
+    }
+
+    /// Home key double tap: kill the current task (keep desktop session).
+    func killTask() {
+        activeTaskID = nil
+        minimizedTaskID = nil
+        pendingApp = nil
+        desktopActive = true
+        stop()
+        stageText = "已关闭任务"
+    }
+
+    /// Home key long press: stop the kernel and leave the desktop.
+    func stopKernelSession() {
+        activeTaskID = nil
+        minimizedTaskID = nil
+        pendingApp = nil
+        desktopActive = false
+        stop()
+        stageText = "内核已停止"
     }
 
     /// Cooperative stop: never frees guest RAM while the worker thread is
@@ -298,5 +352,9 @@ final class RyContainerEngine: ObservableObject {
         showScreen = true
         running = false
         pollLive()
+        if let next = pendingApp {
+            pendingApp = nil
+            startApp(next)
+        }
     }
 }

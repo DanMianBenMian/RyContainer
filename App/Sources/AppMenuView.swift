@@ -81,7 +81,7 @@ struct AppMenuView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(kernel.downloading ? "正在获取内核…" : "内核未就绪")
                             .font(.subheadline.weight(.medium))
-                        Text("bootkc 约 66 MiB，首次使用需下载或从 IPSW 提取")
+                        Text("bootkc 约 66 MiB，首次使用从 GitHub 下载")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }

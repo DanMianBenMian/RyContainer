@@ -1,27 +1,23 @@
 import UIKit
 import UniformTypeIdentifiers
 
-/// UIKit document picker, presented from the topmost view controller.
+/// UIKit document picker for importing IPA files.
 ///
-/// Why not SwiftUI's `.fileImporter`: on iPadOS 27 beta the SwiftUI modifier
-/// opens the picker but never delivers the selection (a known real-device
-/// SwiftUI bug; UIKit's UIDocumentPickerViewController is reliable).
-///
-/// Hardening against the recurring "pick a file, nothing happens" failure:
+/// iOS/iPadOS 26/27 submit-step hardening:
+///   * `asCopy: true` (import mode). On beta 27 the `asCopy: false` + `[.item]`
+///     combination can grey out or silently swallow the "Open/Choose" submit
+///     button. Import mode gives plain local URLs with no security-scope dance;
+///     an IPA is far smaller than an IPSW so a system copy is fine.
+///   * Exact `.ipa` content type via `UTType.types(tag: "ipa", ...)` instead of
+///     the catch-all `.item`, so the picker knows exactly what is selectable.
 ///   * `UIDocumentPickerDelegate` is `@MainActor` and its delegate reference is
-///     WEAK — both picker and delegate are strongly retained in `sessions` until
-///     a delegate callback fires (one global `retainedDelegate` was not enough:
-///     a second presentation or a system dismissal could release it early).
-///   * Exact ObjC selector signatures `documentPicker(_:didPickDocumentsAt:)`
-///     and `documentPickerWasCancelled(_:)`; missing `controller` makes ObjC
-///     runtime fail to match the method at all.
-///   * Climb to the TRUE topmost presented VC; if a stale picker is already on
-///     screen, dismiss it before presenting a new one (otherwise `present` is
-///     silently ignored).
-///   * Explicit `.formSheet` presentation style on iPad.
-///   * Every presentation / callback / cancellation is logged to RyLog so a
-///     beta regression is visible in the raw log instead of silent.
-///   * `allowsMultipleSelection` is configurable; IPA import uses multi-select.
+///     WEAK — both picker and delegate are strongly retained in `sessions` and
+///     released only on the NEXT runloop after `completion` returns, so UIKit's
+///     dismiss transaction never loses its delegate mid-submit.
+///   * Exact ObjC selector signatures (missing `controller` makes the runtime
+///     fail to match the method at all).
+///   * Climb to the TRUE topmost presented VC; dismiss any stale picker first.
+///   * Every presentation / submit / cancellation is logged to RyLog.
 enum DocPicker {
 
     enum PickerError: LocalizedError {
@@ -38,6 +34,12 @@ enum DocPicker {
         }
     }
 
+    /// Dynamic UTI for .ipa (matches files typed as com.apple.itunes.ipa or zip).
+    static let ipaContentTypes: [UTType] = {
+        let types = UTType.types(tag: "ipa", tagClass: .filenameExtension, conformingTo: nil)
+        return types.isEmpty ? [.item] : types
+    }()
+
     private final class Session {
         let picker: UIDocumentPickerViewController
         let delegate: PickerDelegate
@@ -47,20 +49,22 @@ enum DocPicker {
         }
     }
 
-    /// Strong refs keyed by picker identity. Removed only in delegate callbacks.
     private static var sessions: [ObjectIdentifier: Session] = [:]
 
-    static func present(asCopy: Bool = false,
+    static func present(asCopy: Bool = true,
+                        contentTypes: [UTType] = DocPicker.ipaContentTypes,
                         allowsMultipleSelection: Bool = true,
                         completion: @escaping (Result<[URL], Error>) -> Void) {
         DispatchQueue.main.async {
             presentNow(asCopy: asCopy,
+                       contentTypes: contentTypes,
                        allowsMultipleSelection: allowsMultipleSelection,
                        completion: completion)
         }
     }
 
     private static func presentNow(asCopy: Bool,
+                                   contentTypes: [UTType],
                                    allowsMultipleSelection: Bool,
                                    completion: @escaping (Result<[URL], Error>) -> Void) {
         guard let host = topViewController() else {
@@ -68,39 +72,40 @@ enum DocPicker {
             completion(.failure(PickerError.noHost))
             return
         }
-
-        // If a stale picker is still on screen, presenting onto its presenter
-        // silently fails on iPadOS. Dismiss it once and retry.
         if let stale = host as? UIDocumentPickerViewController {
             sessions.removeValue(forKey: ObjectIdentifier(stale))
             stale.dismiss(animated: false) {
                 presentNow(asCopy: asCopy,
+                           contentTypes: contentTypes,
                            allowsMultipleSelection: allowsMultipleSelection,
                            completion: completion)
             }
             return
         }
 
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item],
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: contentTypes,
                                                     asCopy: asCopy)
         picker.allowsMultipleSelection = allowsMultipleSelection
         picker.shouldShowFileExtensions = true
         picker.modalPresentationStyle = .formSheet
 
+        let key = ObjectIdentifier(picker)
         let delegate = PickerDelegate { result in
-            sessions.removeValue(forKey: ObjectIdentifier(picker))
+            // Run the caller's import FIRST while picker+delegate are still alive,
+            // then release on the next runloop so UIKit's dismiss finishes cleanly.
             completion(result)
+            DispatchQueue.main.async { sessions.removeValue(forKey: key) }
         }
         let session = Session(picker: picker, delegate: delegate)
-        sessions[ObjectIdentifier(picker)] = session
+        sessions[key] = session
         picker.delegate = delegate
 
         RyLog.log("picker", "present asCopy=\(asCopy) multi=\(allowsMultipleSelection) "
-                            + "style=formSheet host=\(type(of: host)) active=\(sessions.count)")
+                            + "types=\(contentTypes.map(\.identifier).joined(separator: ",")) "
+                            + "host=\(type(of: host)) active=\(sessions.count)")
         host.present(picker, animated: true)
     }
 
-    /// Climb every window of every scene to the absolute topmost presented VC.
     static func topViewController() -> UIViewController? {
         let windows = UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
@@ -119,8 +124,6 @@ enum DocPicker {
     }
 }
 
-/// Exact UIDocumentPickerDelegate ObjC signatures, plus the deprecated single
-/// callback as a fallback for early betas that still emit it.
 private final class PickerDelegate: NSObject, UIDocumentPickerDelegate {
     let finish: (Result<[URL], Error>) -> Void
 
@@ -136,9 +139,6 @@ private final class PickerDelegate: NSObject, UIDocumentPickerDelegate {
             finish(.failure(DocPicker.PickerError.cancelled))
             return
         }
-        // Do not pre-check isReadableFile here: security-scoped URLs can report
-        // false on beta builds even though the importer can read them after
-        // startAccessingSecurityScopedResource().
         finish(.success(urls))
     }
 

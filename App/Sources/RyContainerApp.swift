@@ -45,6 +45,13 @@ struct RootView: View {
                     .animation(.easeOut(duration: 0.2), value: engine.running)
             }
         }
+        .overlay {
+            if engine.desktopActive {
+                DesktopView()
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: engine.desktopActive)
         .sheet(isPresented: $showConsole) { ConsoleSheet() }
         .sheet(isPresented: $kernel.showPrompt) { KernelDownloadSheet() }
         .environmentObject(kernel)
