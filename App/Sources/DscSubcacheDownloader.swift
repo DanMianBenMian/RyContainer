@@ -2,7 +2,7 @@ import Foundation
 import CryptoKit
 import Darwin
 
-/// Manifest published alongside the 79 split dyld_shared_cache files in
+/// Manifest published alongside the 78 split dyld_shared_cache files in
 /// GitHub Release `dsc-subcache-27b2`.
 struct DscSubcacheItem: Codable, Identifiable {
     let name: String

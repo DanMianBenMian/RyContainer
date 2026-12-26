@@ -141,7 +141,7 @@ struct SettingView: View {
                     HStack {
                         Text("DSC 子缓存（5.2 GB）")
                         Spacer()
-                        Text(sub.ready ? "已就绪（79 个）" : "\(sub.completedCount)/\(sub.totalCount > 0 ? sub.totalCount : 79) 个")
+                        Text(sub.ready ? "已就绪（78 个）" : "\(sub.completedCount)/\(sub.totalCount > 0 ? sub.totalCount  : 78) 个")
                             .font(.caption.monospaced())
                             .foregroundStyle(sub.ready ? Theme.ok : .secondary)
                     }
@@ -174,7 +174,7 @@ struct SettingView: View {
                     if let err = sub.errorText {
                         Text(err).font(.caption).foregroundStyle(Theme.danger)
                     }
-                    Text("大文件不打包进 IPA：内核、453 万导出符号索引与 79 个 DSC 子缓存均托管在 GitHub Release，下载到「文件 → 我的 iPad → RyContainer → DSC」，逐文件校验 SHA-256 后自动挂载。")
+                    Text("大文件不打包进 IPA：内核、453 万导出符号索引与 78 个 DSC 子缓存均托管在 GitHub Release，下载到「文件 → 我的 iPad → RyContainer → DSC」，逐文件校验 SHA-256 后自动挂载。")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }

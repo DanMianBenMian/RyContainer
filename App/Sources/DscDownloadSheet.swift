@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Optional sheet for fetching the externally hosted 27b2 DSC export index
-/// and the 79 split dyld_shared_cache subcaches from GitHub Release.
+/// and the 78 split dyld_shared_cache subcaches from GitHub Release.
 struct DscDownloadSheet: View {
     @ObservedObject var dsc = DscAssetManager.shared
     @ObservedObject var sub = DscSubcacheManager.shared
@@ -15,7 +15,7 @@ struct DscDownloadSheet: View {
                         Label("iPadOS 27b2 系统框架与符号", systemImage: "books.vertical.fill")
                             .font(.headline)
                             .foregroundStyle(.orange)
-                        Text("为保持安装包体积，453 万个 DSC 导出符号索引（48 MiB）与 79 个系统子缓存（4.9 GiB）托管在 GitHub Release。下载后所有系统框架符号可直接绑定真实实现。")
+                        Text("为保持安装包体积，453 万个 DSC 导出符号索引（48 MiB）与 78 个系统子缓存（4.9 GiB）托管在 GitHub Release。下载后所有系统框架符号可直接绑定真实实现。")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
@@ -80,7 +80,7 @@ struct DscDownloadSheet: View {
                         }
                         .buttonStyle(.borderedProminent)
                     } else {
-                        Label("79 个子缓存已就绪", systemImage: "checkmark.circle.fill")
+                        Label("78 个子缓存已就绪", systemImage: "checkmark.circle.fill")
                             .foregroundStyle(Theme.ok)
                             .font(.subheadline)
                     }
