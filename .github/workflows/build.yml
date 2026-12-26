@@ -87,3 +87,14 @@ jobs:
           path: |
             App/RyContainer.ipa
             App/build.log
+
+      - name: Publish IPA to Release (fast mirror)
+        working-directory: App
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eo pipefail
+          gh release view rycontainer-builds >/dev/null 2>&1 || \
+            gh release create rycontainer-builds --title "RyContainer builds" --notes "Latest RyContainer IPA"
+          gh release upload rycontainer-builds RyContainer.ipa --clobber
+          ls -lh RyContainer.ipa
