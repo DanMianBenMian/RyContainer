@@ -215,6 +215,141 @@ static const SegmentCommand64 *seg_for_fileoff(const SegmentCommand64 *segs, int
     return NULL;
 }
 
+/* ---------------- dyld chained-fixups import table ---------------- */
+
+typedef struct {
+    const uint8_t *fx;          /* LC_DYLD_CHAINED_FIXUPS payload */
+    uint64_t fx_size;
+    uint32_t imports_offset;
+    uint32_t imports_count;
+    uint32_t imports_format;
+    uint32_t symbols_offset;
+    uint32_t symbols_format;
+    uint8_t *sym_owned;         /* decompressed symbol pool, if any */
+    const uint8_t *symbols;
+    uint64_t symbols_len;
+    char dylibs[RY_APP_MAX_DYLIBS][192];
+    int dylib_count;
+} DyldImports;
+
+static void dyld_imports_free(DyldImports *imp) {
+    if (imp->sym_owned) { free(imp->sym_owned); imp->sym_owned = NULL; }
+}
+
+static int dyld_imports_init(DyldImports *imp, const uint8_t *macho, uint64_t len,
+                             uint64_t fixoff, uint64_t fixsize, const RyAppInfo *info) {
+    memset(imp, 0, sizeof(*imp));
+    if (fixoff + 28 > len || fixsize < 28 || fixoff + fixsize > len) return -1;
+    imp->fx = macho + fixoff;
+    imp->fx_size = fixsize;
+    imp->imports_offset = rd32(imp->fx + 8);
+    imp->symbols_offset = rd32(imp->fx + 12);
+    imp->imports_count  = rd32(imp->fx + 16);
+    imp->imports_format = rd32(imp->fx + 20);
+    imp->symbols_format = rd32(imp->fx + 24);
+    if (imp->symbols_offset > fixsize || imp->imports_offset > fixsize) return -2;
+    imp->symbols_len = fixsize - imp->symbols_offset;
+    imp->symbols = imp->fx + imp->symbols_offset;
+    if (imp->symbols_format == 1 && imp->symbols_len > 8) {
+        /* zlib stream: 2-byte header + raw deflate + 4-byte adler32. */
+        uint64_t cap = (uint64_t)imp->imports_count * 96 + 65536;
+        if (cap > 128ull * 1024 * 1024) cap = 128ull * 1024 * 1024;
+        uint8_t *buf = (uint8_t *)calloc(1, (size_t)cap);
+        uint64_t got = 0;
+        if (buf && ry_inflate_raw(imp->symbols + 2, imp->symbols_len - 6,
+                                  buf, cap, &got) == 0) {
+            imp->sym_owned = buf;
+            imp->symbols = buf;
+            imp->symbols_len = got;
+        } else {
+            free(buf);
+        }
+    }
+    if (info) {
+        imp->dylib_count = info->dylib_count;
+        memcpy(imp->dylibs, info->dylibs, sizeof(imp->dylibs));
+    }
+    return 0;
+}
+
+static int dyld_import_resolve(const DyldImports *imp, uint32_t ordinal,
+                               char *name_out, size_t name_cap,
+                               char *dylib_out, size_t dylib_cap,
+                               int32_t *addend_out, int *weak_out) {
+    if (name_out && name_cap) name_out[0] = 0;
+    if (dylib_out && dylib_cap) dylib_out[0] = 0;
+    if (addend_out) *addend_out = 0;
+    if (weak_out) *weak_out = 0;
+    if (!imp || !imp->fx || ordinal >= imp->imports_count) return -1;
+
+    uint32_t lib = 0, noff = 0;
+    int32_t addend = 0;
+    int weak = 0;
+    const uint8_t *ent = imp->fx + imp->imports_offset;
+    switch (imp->imports_format) {
+    case 1: {                       /* DYLD_CHAINED_IMPORT */
+        uint32_t w = rd32(ent + (uint64_t)ordinal * 4);
+        lib = w & 0xffu; weak = (int)((w >> 8) & 1u); noff = w >> 9;
+        break;
+    }
+    case 2: {                       /* DYLD_CHAINED_IMPORT_ADDEND */
+        const uint8_t *p = ent + (uint64_t)ordinal * 8;
+        uint32_t w = rd32(p);
+        lib = w & 0xffu; weak = (int)((w >> 8) & 1u); noff = w >> 9;
+        addend = (int32_t)rd32(p + 4);
+        break;
+    }
+    case 3: {                       /* DYLD_CHAINED_IMPORT_ADDEND64 */
+        const uint8_t *p = ent + (uint64_t)ordinal * 16;
+        uint64_t w = rd64(p);
+        lib = (uint32_t)(w & 0xffffu);
+        weak = (int)((w >> 16) & 1u);
+        noff = (uint32_t)(w >> 32);
+        addend = (int32_t)rd32(p + 8);
+        break;
+    }
+    default:
+        return -2;
+    }
+    if (noff >= imp->symbols_len) return -3;
+    if (name_out && name_cap) {
+        size_t n = 0;
+        while (n + 1 < name_cap && noff + n < imp->symbols_len &&
+               imp->symbols[noff + n] && imp->symbols[noff + n] >= 0x20) {
+            name_out[n] = (char)imp->symbols[noff + n];
+            n++;
+        }
+        name_out[n] = 0;
+    }
+    int lib_ordinal = (lib > 0xf0u) ? (int)(int8_t)lib : (int)lib;
+    if (dylib_out && dylib_cap && lib_ordinal >= 1 && lib_ordinal <= imp->dylib_count)
+        snprintf(dylib_out, dylib_cap, "%s", imp->dylibs[lib_ordinal - 1]);
+    if (addend_out) *addend_out = addend;
+    if (weak_out) *weak_out = weak;
+    return 0;
+}
+
+int ry_app_import_symbol(const uint8_t *macho, uint64_t len, uint32_t ordinal,
+                         char *name_out, size_t name_cap,
+                         char *dylib_out, size_t dylib_cap,
+                         int32_t *addend_out) {
+    if (!macho || len < sizeof(MachHeader64)) return -1;
+    uint64_t size = 0; int is_fat = 0;
+    uint64_t off = select_macho(macho, len, &size, &is_fat);
+    if (off == (uint64_t)-1) return -2;
+    const uint8_t *slice = macho + off;
+    SegmentCommand64 segs[64]; int sc = 0;
+    RyAppInfo info; memset(&info, 0, sizeof(info));
+    uint64_t fixoff = 0, fixsize = 0;
+    if (scan_macho(slice, size, &info, &fixoff, &fixsize, segs, 64, &sc)) return -3;
+    DyldImports imp;
+    if (dyld_imports_init(&imp, slice, size, fixoff, fixsize, &info)) return -4;
+    int rc = dyld_import_resolve(&imp, ordinal, name_out, name_cap,
+                                 dylib_out, dylib_cap, addend_out, NULL);
+    dyld_imports_free(&imp);
+    return rc;
+}
+
 /* Applies dyld chained fixups using Apple's bit layouts (fixup-chains.h):
  *
  *   DYLD_CHAINED_PTR_64 (2) / _64_OFFSET (6), stride 4:
@@ -228,11 +363,52 @@ static const SegmentCommand64 *seg_for_fileoff(const SegmentCommand64 *segs, int
  * Only bind pointers (plain or authenticated) are left untouched and counted
  * so the caller can report how many dyld symbols remain unresolved.  Both
  * plain and authenticated rebases MUST be written back to guest RAM. */
+static const SegmentCommand64 *seg_for_runtime_offset(const SegmentCommand64 *segs, int n,
+                                                      uint64_t text_vmaddr, uint64_t roff) {
+    for (int i = 0; i < n; i++) {
+        uint64_t vmoff = segs[i].vmaddr - text_vmaddr;
+        if (roff >= vmoff && roff < vmoff + segs[i].filesize) return &segs[i];
+    }
+    return seg_for_fileoff(segs, n, roff);
+}
+
+/* Returns a stable synthetic guest VA for an imported symbol, assigning a new
+ * thunk entry on first sight.  Thunks are dispatched by the interpreter. */
+static uint64_t bind_thunk_for(DyldImports *imp, RyAppLoad *load, uint32_t ordinal,
+                               uint64_t slot_va) {
+    if (!load || !load->thunks || !load->thunk_cap) return 0;
+    char name[160], dylib[192]; int32_t addend = 0; int weak = 0;
+    if (dyld_import_resolve(imp, ordinal, name, sizeof(name), dylib, sizeof(dylib),
+                            &addend, &weak) != 0) {
+        snprintf(name, sizeof(name), "ordinal_%u", ordinal);
+    }
+    for (uint32_t i = 0; i < load->thunk_count; i++) {
+        RyDyldThunk *t = &load->thunks[i];
+        if (t->lib_ordinal == (int32_t)ordinal && strcmp(t->name, name) == 0)
+            return RY_THUNK_BASE + (uint64_t)i * RY_THUNK_STRIDE;
+    }
+    if (load->thunk_count >= load->thunk_cap) return 0;
+    uint32_t idx = load->thunk_count++;
+    RyDyldThunk *t = &load->thunks[idx];
+    memset(t, 0, sizeof(*t));
+    snprintf(t->name, sizeof(t->name), "%s", name);
+    t->lib_ordinal = (int32_t)ordinal;
+    t->addend = addend;
+    t->used = 1;
+    if (idx == 0) {
+        snprintf(load->first_symbol, sizeof(load->first_symbol), "%s", name);
+        load->first_lib_ordinal = (int32_t)ordinal;
+        load->first_bind_va = slot_va;
+    }
+    return RY_THUNK_BASE + (uint64_t)idx * RY_THUNK_STRIDE;
+}
+
 static void apply_app_fixups(const uint8_t *data, uint64_t len,
                              const SegmentCommand64 *segs, int seg_count,
                              uint64_t fixoff, uint64_t fixsize,
                              uint64_t slide, uint64_t load_base,
-                             uint8_t *ram, uint64_t ram_size, RyAppInfo *info) {
+                             uint8_t *ram, uint64_t ram_size, RyAppInfo *info,
+                             DyldImports *imp, RyAppLoad *load) {
     if (!fixoff || fixoff + 28 > len || fixoff + fixsize > len) return;
     const uint8_t *fx = data + fixoff;
     if (rd32(fx) != 0) return;               /* fixups_version */
@@ -258,12 +434,15 @@ static void apply_app_fixups(const uint8_t *data, uint64_t len,
         }
         int arm64e = (fmt == 1 || fmt == 9 || fmt == 12);
         uint32_t stride = arm64e ? 8 : 4;
-        const SegmentCommand64 *owner = seg_for_fileoff(segs, seg_count, seg_off);
+        const SegmentCommand64 *owner = seg_for_runtime_offset(segs, seg_count,
+                                                              info->text_vmaddr, seg_off);
+        uint64_t seg_fileoff = owner ? (owner->fileoff + (seg_off - (owner->vmaddr - info->text_vmaddr)))
+                                     : seg_off;
 
         for (uint32_t p = 0; p < page_count; p++) {
             uint16_t pstart = rd16(seg + 22 + 2 * p);
             if (pstart == 0xffff || (pstart & 0x8000)) continue;
-            uint64_t fo = seg_off + (uint64_t)p * page_size + pstart;
+            uint64_t fo = seg_fileoff + (uint64_t)p * page_size + pstart;
             for (uint32_t guard = 0; guard < 65536; guard++) {
                 if (fo + 8 > len) break;
                 uint64_t w = rd64(data + fo);
@@ -296,14 +475,22 @@ static void apply_app_fixups(const uint8_t *data, uint64_t len,
                     }
                 }
                 info->chained_pointers++;
+                uint64_t va = owner ? (owner->vmaddr + (fo - owner->fileoff) + slide)
+                                    : (load_base + fo);
                 if (is_bind) {
-                    /* Unresolved dyld symbol: leave the on-disk fixup word. */
                     info->chained_binds++;
+                    uint32_t ordinal;
+                    if (arm64e)
+                        ordinal = (uint32_t)(w & ((fmt == 12) ? 0xffffffu : 0xffffu));
+                    else
+                        ordinal = (uint32_t)(w & 0xffffffu);
+                    guest = bind_thunk_for(imp, load, ordinal, va);
+                    if (guest && va + 8 <= ram_size) {
+                        memcpy(ram + va, &guest, 8);
+                    }
                 } else {
-                    /* Both plain rebase and auth rebase are local pointers. */
-                    uint64_t va = owner ? (owner->vmaddr + (fo - owner->fileoff) + slide)
-                                        : (load_base + fo);
-                    /* Guest EL0 addresses are identity-mapped into flat RAM
+                    /* Both plain rebase and auth rebase are local pointers.
+                     * Guest EL0 addresses are identity-mapped into flat RAM
                      * while the minimal host's MMU is off. */
                     if (va + 8 <= ram_size) {
                         memcpy(ram + va, &guest, 8);
@@ -336,7 +523,7 @@ int ry_app_inspect(const uint8_t *macho, uint64_t len, RyAppInfo *out) {
         RyAppInfo tmp = *out;
         if (scratch) {
             apply_app_fixups(slice, size, segs, seg_count, fixoff, fixsize,
-                             0, 0, scratch, 1024 * 1024, &tmp);
+                             0, 0, scratch, 1024 * 1024, &tmp, NULL, NULL);
             out->chained_pointers = tmp.chained_pointers;
             out->chained_binds = tmp.chained_binds;
             out->chained_unsupported = tmp.chained_unsupported;
@@ -361,7 +548,11 @@ int ry_app_inspect(const uint8_t *macho, uint64_t len, RyAppInfo *out) {
 int ry_app_load(const uint8_t *macho, uint64_t len, uint8_t *ram, uint64_t ram_size,
                 uint64_t load_base, RyAppLoad *out, char *diag, size_t diag_cap) {
     if (!macho || !ram || !out) return -1;
+    RyDyldThunk *thunks = out->thunks;
+    uint32_t thunk_cap = out->thunk_cap;
     memset(out, 0, sizeof(*out));
+    out->thunks = thunks;
+    out->thunk_cap = thunk_cap;
     uint64_t size = 0;
     int is_fat = 0;
     uint64_t off = select_macho(macho, len, &size, &is_fat);
@@ -407,9 +598,19 @@ int ry_app_load(const uint8_t *macho, uint64_t len, uint8_t *ram, uint64_t ram_s
     }
     if (!copied) { set_diag(diag, diag_cap, "没有可用的 LC_SEGMENT_64 段"); return -6; }
 
+    DyldImports imp;
+    int imp_ok = (info.has_chained_fixups &&
+                  dyld_imports_init(&imp, slice, size, fixoff, fixsize, &info) == 0);
     if (info.has_chained_fixups)
         apply_app_fixups(slice, size, segs, seg_count, fixoff, fixsize,
-                         slide, load_base, ram, ram_size, &info);
+                         slide, load_base, ram, ram_size, &info,
+                         imp_ok ? &imp : NULL, out);
+    if (imp_ok) {
+        out->imports_count = imp.imports_count;
+        out->imports_format = imp.imports_format;
+        out->symbols_format = imp.symbols_format;
+        dyld_imports_free(&imp);
+    }
 
     /* Minimal EL0 stack: argc=1, argv={"app", NULL}, envp={NULL}. */
     uint64_t stack_top = 0x50000000ull;
@@ -435,11 +636,13 @@ int ry_app_load(const uint8_t *macho, uint64_t len, uint8_t *ram, uint64_t ram_s
 
     if (diag && diag_cap) {
         snprintf(diag, diag_cap,
-                 "MH_EXECUTE arm64%s segs=%d entry=0x%llx fixups=%u(bind=%u,unsup=%u) dylibs=%d",
+                 "MH_EXECUTE arm64%s segs=%d entry=0x%llx fixups=%u(bind=%u,unsup=%u) dylibs=%d imports=%u thunks=%u first=%s",
                  is_fat ? " (fat)" : "", copied,
                  (unsigned long long)out->entry,
                  info.chained_pointers, info.chained_binds,
-                 info.chained_unsupported, info.dylib_count);
+                 info.chained_unsupported, info.dylib_count,
+                 out->imports_count, out->thunk_count,
+                 out->first_symbol[0] ? out->first_symbol : "-");
     }
     return 0;
 }

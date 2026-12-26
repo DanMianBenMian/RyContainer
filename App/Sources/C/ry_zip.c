@@ -149,8 +149,8 @@ static int inf_block(Inf *s, const Huff *ll, const Huff *dl) {
     }
 }
 
-static int inflate_raw(const uint8_t *src, uint64_t src_len,
-                       uint8_t *dst, uint64_t dst_cap, uint64_t *dst_len) {
+int ry_inflate_raw(const uint8_t *src, uint64_t src_len,
+                   uint8_t *dst, uint64_t dst_cap, uint64_t *dst_len) {
     Inf s;
     memset(&s, 0, sizeof(s));
     s.in = src; s.in_len = src_len; s.out = dst; s.out_cap = dst_cap;
@@ -354,7 +354,7 @@ int ry_zip_read(const RyZip *z, uint32_t index, uint8_t *out,
     }
     if (e->method == 8) {
         uint64_t got = 0;
-        if (inflate_raw(z->data + start, e->comp_size, out, cap, &got) != 0) return -5;
+        if (ry_inflate_raw(z->data + start, e->comp_size, out, cap, &got) != 0) return -5;
         *out_len = got;
         return 0;
     }

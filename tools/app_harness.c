@@ -6,6 +6,12 @@
 
 void *memcpy(void *d, const void *s, size_t n) { uint8_t *a = d; const uint8_t *b = s; for (size_t i = 0; i < n; i++) a[i] = b[i]; return d; }
 void *memset(void *d, int c, size_t n) { uint8_t *p = d; for (size_t i = 0; i < n; i++) p[i] = (uint8_t)c; return d; }
+void *memmove(void *d, const void *s, size_t n) {
+    uint8_t *a = d; const uint8_t *b = s;
+    if (a <= b) for (size_t i = 0; i < n; i++) a[i] = b[i];
+    else for (size_t i = n; i > 0; i--) a[i - 1] = b[i - 1];
+    return d;
+}
 int memcmp(const void *a, const void *b, size_t n) { const uint8_t *x = a, *y = b; for (size_t i = 0; i < n; i++) if (x[i] != y[i]) return (int)x[i] - (int)y[i]; return 0; }
 int strcmp(const char *a, const char *b) { while (*a && *a == *b) { a++; b++; } return (int)(unsigned char)*a - (unsigned char)*b; }
 int strncmp(const char *a, const char *b, size_t n) { for (size_t i = 0; i < n; i++) { if (a[i] != b[i]) return (int)(unsigned char)a[i] - (unsigned char)b[i]; if (!a[i]) return 0; } return 0; }
@@ -129,7 +135,7 @@ int main(void) {
     check(pl >= 0 && ex >= 0, "zip find Info.plist + Mini");
     uint64_t dlen = 0;
     check(ry_zip_read(z, (uint32_t)ex, g_outbuf, sizeof(g_outbuf), &dlen) == 0, "raw inflate Mini");
-    check(dlen == 32828, "inflated size == 32828");
+    check(dlen == 33024, "inflated size == 33024");
     check(memcmp(g_outbuf, "\xcf\xfa\xed\xfe", 4) == 0, "inflated Mach-O magic");
 
     RyAppInfo info;
@@ -269,7 +275,10 @@ int main(void) {
         check(ai.chained_pointers == 3 && ai.chained_binds == 1,
               "arm64e plain/auth rebase + bind decoded");
         RyAppLoad aload; char ldiag[512], lexec[128];
+        static RyDyldThunk test_thunks[64];
         memset(ldiag, 0, sizeof(ldiag)); memset(lexec, 0, sizeof(lexec));
+        memset(&aload, 0, sizeof(aload));
+        aload.thunks = test_thunks; aload.thunk_cap = 64;
         int lrc = ry_app_load_ipa(g_ipa, a64_len, g_ram, 1536ull * 1024 * 1024,
                                   0x20000000ull, &aload, lexec, sizeof(lexec),
                                   ldiag, sizeof(ldiag));
@@ -283,8 +292,27 @@ int main(void) {
             puts_(" slot2="); hex64(s2); putc_('\n');
             check(s0 == 0x20000800ull, "arm64e plain rebase written to guest RAM");
             check(s1 == 0x20001000ull, "arm64e auth rebase written to guest RAM");
-            check(s2 == 0x4000000000000001ull, "arm64e bind left unresolved");
+            check(s2 == 0x70000000ull, "arm64e bind rewritten to dyld thunk VA");
+            check(aload.thunk_count == 1 && strcmp(aload.first_symbol, "_objc_msgSend") == 0,
+                  "dyld first imported symbol resolved");
         }
+        RyZip *az = ry_zip_open(g_ipa, a64_len);
+        int ae = az ? ry_zip_find(az, "Payload/Arm64e.app/", "Arm64e") : -1;
+        uint64_t alen = 0;
+        if (ae >= 0 && ry_zip_read(az, (uint32_t)ae, g_outbuf, sizeof(g_outbuf), &alen) == 0) {
+            char sname[160], sdylib[192]; int32_t sadd = 0;
+            int rc0 = ry_app_import_symbol(g_outbuf, alen, 0, sname, sizeof(sname),
+                                           sdylib, sizeof(sdylib), &sadd);
+            puts_("dyld import[0]="); puts_(sname); puts_(" @"); puts_(sdylib); putc_('\n');
+            check(rc0 == 0 && strcmp(sname, "_malloc") == 0 &&
+                  strcmp(sdylib, "/usr/lib/libSystem.B.dylib") == 0,
+                  "dyld import ordinal 0 -> _malloc");
+            int rc1 = ry_app_import_symbol(g_outbuf, alen, 1, sname, sizeof(sname),
+                                           sdylib, sizeof(sdylib), &sadd);
+            check(rc1 == 0 && strcmp(sname, "_objc_msgSend") == 0,
+                  "dyld import ordinal 1 -> _objc_msgSend");
+        }
+        ry_zip_close(az);
     }
 
     /* Sileo.ipa: many bundled images, must still pick the real AppIcon. */

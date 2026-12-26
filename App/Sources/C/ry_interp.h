@@ -44,6 +44,9 @@ struct RyInterp;
 /* Optional host handler for EL0/EL1 SVC. Return 0 to continue after the SVC,
  * or any RY_ERR_* code to stop. NULL keeps the default SVC trap behavior. */
 typedef int (*ry_interp_svc_fn)(struct RyInterp *in, uint32_t imm, void *ctx);
+typedef int (*ry_thunk_fn)(void *ctx, struct RyInterp *in, uint32_t index);
+
+#define RY_THUNK_STRIDE 16u
 
 typedef struct RyInterp {
     RyCpu cpu;
@@ -94,6 +97,13 @@ typedef struct RyInterp {
     uint64_t trace_pc[32];
     uint32_t trace_insn[32];
     uint32_t trace_head;
+
+    /* Host symbol bridge: branches into [thunk_base, thunk_base + n*stride)
+     * are dispatched to the host instead of fetching guest instructions. */
+    uint64_t thunk_base;
+    uint32_t thunk_count;
+    ry_thunk_fn thunk_handler;
+    void *thunk_ctx;
 } RyInterp;
 #define RY_PC_SAMPLE_EVERY 131072u
 #define RY_PROGRESS_EVERY  65536u

@@ -507,6 +507,196 @@ void ry_engine_set_host_io(const RyAppHostIO *io) {
 /* Minimal EL0 host ABI: x16 holds the call number, x0..x4 hold arguments,
  * x0 receives the return value. Unknown calls trap with svc_imm/svc_pc set so
  * the caller gets an exact PC for the missing syscall. */
+/* ---------------- minimal dyld / libSystem host symbol bridge ----------------
+ * Each imported symbol is assigned a synthetic guest VA in [RY_THUNK_BASE, ...).
+ * The interpreter dispatches branches there into app_thunk_handler(), which
+ * implements the small C-runtime surface needed before full system frameworks
+ * exist, and logs every unknown symbol so the next missing dependency is
+ * immediately visible in the raw log. */
+static RyDyldThunk g_thunks[RY_THUNK_MAX];
+static uint32_t g_thunk_count;
+static uint64_t g_guest_heap = 0x60000000ull;
+#define RY_GUEST_HEAP_END 0x6ff00000ull
+
+static void engine_uart_text(const char *s) {
+    if (!g_uart_sink) return;
+    for (; *s; s++) g_uart_sink(*s);
+}
+
+static uint64_t guest_alloc(RyInterp *in, uint64_t size) {
+    if (size > (1ull << 26)) size = 1ull << 26;
+    size = (size + 15ull) & ~15ull;
+    uint64_t p = g_guest_heap;
+    g_guest_heap += size;
+    if (g_guest_heap > RY_GUEST_HEAP_END || p + size > in->mem_size) return 0;
+    memset(in->mem + p, 0, (size_t)size);
+    return p;
+}
+
+static uint64_t guest_cstr(RyInterp *in, uint64_t ptr, uint64_t max_len) {
+    if (ptr >= in->mem_size) return 0;
+    uint64_t avail = in->mem_size - ptr;
+    if (max_len < avail) avail = max_len;
+    for (uint64_t i = 0; i < avail; i++)
+        if (in->mem[ptr + i] == 0) return i;
+    return avail;
+}
+
+static int app_thunk_handler(void *ctx, RyInterp *in, uint32_t index) {
+    (void)ctx;
+    if (index >= g_thunk_count) return RY_ERR_PC;
+    RyDyldThunk *t = &g_thunks[index];
+    RyCpu *c = &in->cpu;
+    const char *n = t->name;
+    uint64_t a0 = c->x[0], a1 = c->x[1], a2 = c->x[2], a3 = c->x[3];
+    (void)a3;
+
+    /* Return from a BLR-style call. BR-style calls into a thunk leave LR
+     * unchanged; we always return to whatever LR currently holds. */
+    if (c->x[30] == 0) { in->halted = 1; return RY_ERR_HALT; }
+    c->pc = c->x[30];
+
+    if (!strcmp(n, "malloc") || !strcmp(n, "malloc_zone_malloc")) {
+        c->x[0] = guest_alloc(in, a0 ? a0 : 16);
+        return RY_OK;
+    }
+    if (!strcmp(n, "calloc") || !strcmp(n, "malloc_zone_calloc")) {
+        uint64_t sz = a0 * a1;
+        c->x[0] = guest_alloc(in, sz ? sz : 16);
+        return RY_OK;
+    }
+    if (!strcmp(n, "realloc") || !strcmp(n, "malloc_zone_realloc")) {
+        uint64_t p = guest_alloc(in, a1 ? a1 : 16);
+        if (p && a0 && a0 < in->mem_size) {
+            uint64_t old = guest_cstr(in, a0, 1ull << 20);
+            uint64_t cp = a1 < old ? a1 : old;
+            memcpy(in->mem + p, in->mem + a0, (size_t)cp);
+        }
+        c->x[0] = p;
+        return RY_OK;
+    }
+    if (!strcmp(n, "free") || !strcmp(n, "malloc_zone_free") ||
+        !strcmp(n, "objc_release") || !strcmp(n, "objc_autorelease") ||
+        !strcmp(n, "objc_autoreleaseReturnValue") ||
+        !strcmp(n, "objc_retainAutoreleasedReturnValue") ||
+        !strcmp(n, "objc_retain") || !strcmp(n, "objc_retainAutorelease")) {
+        c->x[0] = a0;
+        return RY_OK;
+    }
+    if (!strcmp(n, "memcpy") || !strcmp(n, "memmove") || !strcmp(n, "__memcpy_chk")) {
+        if (a0 + a2 <= in->mem_size && a1 + a2 <= in->mem_size)
+            memmove(in->mem + a0, in->mem + a1, (size_t)a2);
+        c->x[0] = a0;
+        return RY_OK;
+    }
+    if (!strcmp(n, "memset") || !strcmp(n, "__memset_chk")) {
+        if (a0 + a2 <= in->mem_size) memset(in->mem + a0, (int)a1, (size_t)a2);
+        c->x[0] = a0;
+        return RY_OK;
+    }
+    if (!strcmp(n, "memcmp") || !strcmp(n, "bcmp")) {
+        uint64_t n2 = a2;
+        if (a0 + n2 > in->mem_size || a1 + n2 > in->mem_size) { c->x[0] = 0; return RY_OK; }
+        int r = memcmp(in->mem + a0, in->mem + a1, (size_t)n2);
+        c->x[0] = (uint64_t)(int64_t)r;
+        return RY_OK;
+    }
+    if (!strcmp(n, "strlen") || !strcmp(n, "strnlen")) {
+        uint64_t lim = !strcmp(n, "strnlen") ? a1 : (1ull << 26);
+        c->x[0] = guest_cstr(in, a0, lim);
+        return RY_OK;
+    }
+    if (!strcmp(n, "strcmp") || !strcmp(n, "strncmp")) {
+        uint64_t la = guest_cstr(in, a0, 1ull << 20), lb = guest_cstr(in, a1, 1ull << 20);
+        uint64_t lim = !strcmp(n, "strncmp") ? a2 : (la > lb ? la : lb) + 1;
+        int r = 0;
+        for (uint64_t k = 0; k < lim && k <= la && k <= lb; k++) {
+            if (in->mem[a0 + k] != in->mem[a1 + k]) {
+                r = (int)in->mem[a0 + k] - (int)in->mem[a1 + k]; break;
+            }
+            if (!in->mem[a0 + k]) break;
+        }
+        c->x[0] = (uint64_t)(int64_t)r;
+        return RY_OK;
+    }
+    if (!strcmp(n, "strcpy") || !strcmp(n, "strncpy") || !strcmp(n, "stpcpy")) {
+        uint64_t len = guest_cstr(in, a1, 1ull << 20);
+        if (!strcmp(n, "strncpy") && len > a2) len = a2;
+        if (a0 + len + 1 <= in->mem_size && a1 + len <= in->mem_size) {
+            memcpy(in->mem + a0, in->mem + a1, (size_t)len);
+            in->mem[a0 + len] = 0;
+        }
+        c->x[0] = a0;
+        return RY_OK;
+    }
+    if (!strcmp(n, "objc_msgSend") || !strcmp(n, "objc_msgSendSuper2") ||
+        !strcmp(n, "objc_msgSend_stret")) {
+        c->x[0] = 0;
+        return RY_OK;
+    }
+    if (!strcmp(n, "__stack_chk_fail") || !strcmp(n, "abort")) {
+        engine_uart_text("dyld: ");
+        engine_uart_text(n);
+        engine_uart_text(" called\n");
+        in->halted = 1;
+        return RY_ERR_HALT;
+    }
+    if (!strcmp(n, "exit") || !strcmp(n, "_exit")) {
+        in->halted = 1;
+        return RY_ERR_HALT;
+    }
+    if (!strcmp(n, "pthread_self") || !strcmp(n, "_pthread_self")) {
+        c->x[0] = 0x1000;
+        return RY_OK;
+    }
+    if (!strcmp(n, "pthread_once") || !strcmp(n, "pthread_mutex_lock") ||
+        !strcmp(n, "pthread_mutex_unlock") || !strcmp(n, "pthread_cond_broadcast") ||
+        !strcmp(n, "dispatch_once_f")) {
+        if (a0 && a0 + 8 <= in->mem_size && !strcmp(n, "pthread_once")) {
+            uint64_t flag; memcpy(&flag, in->mem + a0, 8);
+            if (!flag) {
+                flag = 1; memcpy(in->mem + a0, &flag, 8);
+            }
+        }
+        c->x[0] = 0;
+        return RY_OK;
+    }
+    if (!strcmp(n, "getpid") || !strcmp(n, "getppid")) { c->x[0] = 1; return RY_OK; }
+    if (!strcmp(n, "mach_task_self") || !strcmp(n, "mach_task_self_")) { c->x[0] = 0x803; return RY_OK; }
+    if (!strcmp(n, "mach_absolute_time")) { c->x[0] = in->insns; return RY_OK; }
+    if (!strcmp(n, "sysconf")) { c->x[0] = 4096; return RY_OK; }
+    if (!strcmp(n, "_dyld_get_image_count")) { c->x[0] = 1; return RY_OK; }
+    if (!strcmp(n, "_dyld_get_image_header")) { c->x[0] = 0x20000000ull; return RY_OK; }
+    if (!strcmp(n, "_dyld_get_image_name")) {
+        uint64_t p = guest_alloc(in, 32);
+        if (p) memcpy(in->mem + p, "App", 4);
+        c->x[0] = p;
+        return RY_OK;
+    }
+    if (!strcmp(n, "_dyld_get_image_vmaddr_slide")) { c->x[0] = 0; return RY_OK; }
+    if (!strcmp(n, "dlopen") || !strcmp(n, "dlsym") ||
+        !strcmp(n, "dlclose") || !strcmp(n, "dlerror")) { c->x[0] = 0; return RY_OK; }
+    if (!strcmp(n, "puts") || !strcmp(n, "printf") || !strcmp(n, "NSLog") ||
+        !strcmp(n, "syslog")) {
+        if (a0 && a0 < in->mem_size) {
+            uint64_t l = guest_cstr(in, a0, 512);
+            if (g_host_io.write) g_host_io.write(g_host_io.ctx, (const char *)(in->mem + a0), l);
+            else { for (uint64_t i = 0; i < l; i++) engine_uart_text((const char *)(in->mem + a0 + i)); }
+        }
+        c->x[0] = 0;
+        return RY_OK;
+    }
+
+    engine_uart_text("dyld: unresolved host symbol '");
+    engine_uart_text(n);
+    engine_uart_text("' ordinal=");
+    char num[32]; snprintf(num, sizeof(num), "%u (addend=%d) @slot=%u\n",
+                           (unsigned)t->lib_ordinal, (int)t->addend, (unsigned)index);
+    engine_uart_text(num);
+    c->x[0] = 0;
+    return RY_OK;
+}
+
 static int app_svc_handler(RyInterp *in, uint32_t imm, void *ctx) {
     (void)imm; (void)ctx;
     RyCpu *c = &in->cpu;
@@ -565,7 +755,13 @@ int ry_engine_run_ipa(const uint8_t *ipa, uint64_t len, uint64_t max_insns,
     }
 
     uint64_t load_base = 0x20000000ull;   /* 512 MiB, clear of kernel at 4 MiB */
+    memset(g_thunks, 0, sizeof(g_thunks));
+    g_thunk_count = 0;
+    g_guest_heap = 0x60000000ull;
     RyAppLoad app;
+    memset(&app, 0, sizeof(app));
+    app.thunks = g_thunks;
+    app.thunk_cap = RY_THUNK_MAX;
     char exec[128];
     memset(exec, 0, sizeof(exec));
     int rc = ry_app_load_ipa(ipa, len, g_ram, g_ram_bytes, load_base, &app,
@@ -584,6 +780,11 @@ int ry_engine_run_ipa(const uint8_t *ipa, uint64_t len, uint64_t max_insns,
 
     ry_interp_reset(g_interp, app.entry);
     g_interp->pac_strip = 1;             /* arm64e user pointers */
+    g_thunk_count = app.thunk_count;
+    g_interp->thunk_base = RY_THUNK_BASE;
+    g_interp->thunk_count = app.thunk_count;
+    g_interp->thunk_handler = app_thunk_handler;
+    g_interp->thunk_ctx = NULL;
     g_interp->cpu.el = 0;                /* EL0 user app */
     g_interp->cpu.currentel = 0;
     g_interp->cpu.sp = app.stack_top;

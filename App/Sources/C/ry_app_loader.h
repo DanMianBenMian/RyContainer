@@ -16,6 +16,20 @@
 
 #define RY_APP_MAX_DYLIBS 64
 
+/* Synthetic guest address range for imported dyld symbols.  The interpreter
+ * intercepts branches into this range and dispatches to the host symbol
+ * bridge instead of fetching code from guest RAM. */
+#define RY_THUNK_BASE   0x70000000ull
+#define RY_THUNK_STRIDE 16u
+#define RY_THUNK_MAX    16384u
+
+typedef struct {
+    char name[160];
+    int32_t lib_ordinal;
+    int32_t addend;
+    uint32_t used;
+} RyDyldThunk;
+
 typedef struct {
     int valid;
     int is_fat;
@@ -47,6 +61,16 @@ typedef struct {
     int segments;
     int fixups;
     int unsupported_fixups;
+    /* Optional caller-provided thunk table (filled on load). */
+    RyDyldThunk *thunks;
+    uint32_t thunk_cap;
+    uint32_t thunk_count;
+    uint32_t imports_count;
+    uint32_t imports_format;
+    uint32_t symbols_format;
+    char first_symbol[160];
+    int32_t first_lib_ordinal;
+    uint64_t first_bind_va;
 } RyAppLoad;
 
 #ifdef __cplusplus
@@ -80,6 +104,13 @@ int ry_app_meta_from_ipa(const uint8_t *ipa, uint64_t len,
 int ry_app_icon_from_ipa(const uint8_t *ipa, uint64_t len,
                          uint8_t **png_out, uint64_t *png_len,
                          char *name_out, size_t name_cap);
+
+/* Resolves a dyld chained-fixups import ordinal to its symbol name and owning
+ * dylib path (from LC_LOAD_DYLIB).  Returns 0 on success. */
+int ry_app_import_symbol(const uint8_t *macho, uint64_t len, uint32_t ordinal,
+                         char *name_out, size_t name_cap,
+                         char *dylib_out, size_t dylib_cap,
+                         int32_t *addend_out);
 
 #ifdef __cplusplus
 }

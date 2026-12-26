@@ -128,12 +128,14 @@ def main():
     new_tree = api(f'/repos/{REPO}/git/trees', 'POST',
                    {'base_tree': base_tree, 'tree': tree})
     commit = api(f'/repos/{REPO}/git/commits', 'POST', {
-        'message': 'fix: write authenticated arm64e chained rebases to guest RAM\n\n'
-                   '- apply_app_fixups skipped all auth pointers as binds, leaving raw\n'
-                   '  chained fixup words in EL0 memory (WeChat pc=0x8010000000001eaf)\n'
-                   '- only is_bind is unresolved now; plain + auth rebases are written\n'
-                   '- add 32-entry executed instruction trace ring + Swift raw trace log\n'
-                   '- local regression 42/42 PASS (auth rebase RAM assertion)\n',
+        'message': 'feat: dyld chained-fixups import table + host symbol bridge\n\n'
+                   '- parse imports_format 1/2/3, zlib-compressed symbols pool,\n'
+                   '  LC_LOAD_DYLIB ordinal mapping; expose ry_app_import_symbol()\n'
+                   '- rewrite every bind pointer to a synthetic guest thunk VA\n'
+                   '- interpreter dispatches branches into thunk range to host\n'
+                   '- implement malloc/memcpy/strlen/objc_msgSend/pthread base\n'
+                   '  and log unresolved symbols with ordinal/addend\n'
+                   '- local regression 46/46 PASS\n',
         'tree': new_tree['sha'],
         'parents': [base_sha],
     })

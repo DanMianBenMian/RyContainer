@@ -22,4 +22,8 @@ int ry_zip_find(const RyZip *z, const char *prefix, const char *suffix);
 int ry_zip_read(const RyZip *z, uint32_t index, uint8_t *out,
                 uint64_t cap, uint64_t *out_len);
 
+/* Raw DEFLATE decoder (also used by dyld compressed symbol tables). */
+int ry_inflate_raw(const uint8_t *src, uint64_t src_len,
+                   uint8_t *dst, uint64_t dst_cap, uint64_t *dst_len);
+
 #endif

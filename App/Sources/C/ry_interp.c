@@ -175,6 +175,14 @@ int ry_interp_step(RyInterp *in) {
     if ((insn & 0xfe000000) == 0xd6000000) {
         unsigned opc = BITS(insn, 24, 21);
         uint64_t target = X(BITS(insn, 9, 5));
+        if (in->thunk_handler && in->thunk_count) {
+            uint64_t rel = target - in->thunk_base;
+            uint64_t span = (uint64_t)in->thunk_count * RY_THUNK_STRIDE;
+            if (rel < span && (rel % RY_THUNK_STRIDE) == 0) {
+                if (opc == 8 || opc == 9 || opc == 1) cpu->x[30] = pc + 4;
+                return in->thunk_handler(in->thunk_ctx, in, (uint32_t)(rel / RY_THUNK_STRIDE));
+            }
+        }
         switch (opc) {
         case 0: cpu->pc = target; return RY_OK;                        /* BR / BRAA / ... */
         case 1: cpu->x[30] = pc + 4; cpu->pc = target; return RY_OK;    /* (reserved) */
