@@ -53,7 +53,7 @@ struct FileMenuView: View {
                     HStack(spacing: 12) {
                         Image(systemName: item.isDirectory ? "folder.fill" : "doc.text")
                             .font(.system(size: 22))
-                            .foregroundStyle(item.isDirectory ? .tint : Theme.iconInfo)
+                            .foregroundStyle(item.isDirectory ? Color.accentColor : Theme.iconInfo)
                             .frame(width: 28)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(item.name)
@@ -72,7 +72,7 @@ struct FileMenuView: View {
                                     .frame(minWidth: 44, minHeight: 44)
                             }
                             .buttonStyle(.plain)
-                            .foregroundStyle(.tint)
+                            .foregroundStyle(Color.accentColor)
                             .accessibilityLabel("分享 \(item.name)")
                         }
                     }

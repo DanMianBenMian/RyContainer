@@ -41,7 +41,7 @@ struct RootView: View {
             if engine.running {
                 liveCapsule
                     .padding(.bottom, 76)   // clear of the native tab bar and home indicator
-                    .transition(.move(edge: .bottom).opacity)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
                     .animation(.easeOut(duration: 0.2), value: engine.running)
             }
         }
@@ -81,18 +81,18 @@ struct RootView: View {
     }
 }
 
-private struct OpenConsoleAction {
+struct OpenConsoleAction {
     let run: () -> Void
 }
 
-private extension EnvironmentValues {
+extension EnvironmentValues {
     var openConsole: OpenConsoleAction {
         get { self[OpenConsoleKey.self] }
         set { self[OpenConsoleKey.self] = newValue }
     }
 }
 
-private struct OpenConsoleKey: EnvironmentKey {
+struct OpenConsoleKey: EnvironmentKey {
     static let defaultValue = OpenConsoleAction {}
 }
 
