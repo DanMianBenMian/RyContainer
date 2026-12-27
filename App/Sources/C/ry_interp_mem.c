@@ -379,6 +379,18 @@ int ry_interp_loadstore(RyInterp *in, uint32_t insn, uint64_t pc) {
     if ((insn & 0x3a000000) == 0x28000000)
         return ry_interp_pair_loadstore(in, insn, pc);
 
+    /* --- ARMv8.3 LDAPR (load-acquire RCpc, register form):
+     *   0xf8bfc000 = ldapr Xt, [Xn]; 0xb8bfc000 = ldapr Wt, [Xn].
+     * Real 27b2 DSC code (objc/libSystem) uses this for acquire loads. */
+    if ((insn & 0x3fbfc000) == 0x38bfc000) {
+        unsigned size_code = BITS(insn, 31, 30);
+        unsigned size = 1u << size_code;
+        uint64_t v;
+        if (do_load(in, SX(BITS(insn, 9, 5)), size, 0, &v)) return 0;
+        XSET(BITS(insn, 4, 0), size_code == 2 ? (v & MASK32) : v);
+        return 0;
+    }
+
     /* --- LSE atomics with acquire/release (ARMv8.1):
      *   sz 001110 A R 1 Rs op[4:0] Rn Rt
      * op = 0..7 -> LDADD/CLR/EOR/SET/SMAX/SMIN/UMAX/UMIN, op = 8 -> SWP.

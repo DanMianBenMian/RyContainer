@@ -20,10 +20,10 @@ fi
 "$CLANG" --target=x86_64-pc-windows-msvc -c chkstk.S -o chkstk.obj
 
 HARNESS="${RY_HARNESS:-kc_full}"
-if [ "$HARNESS" = "app_harness" ] || [ "$HARNESS" = "desktop_harness" ] || [ "$HARNESS" = "rootfs_harness" ]; then
-  MODS="ry_interp ry_interp_mem ry_interp_simd ry_mmu ry_framebuffer ry_dart ry_devices ry_dsc ry_pager ry_macho ry_zip ry_vfs ry_app_loader ry_ipa_frameworks ry_rootfs ry_userspace ry_engine"
+if [ "$HARNESS" = "app_harness" ] || [ "$HARNESS" = "desktop_harness" ] || [ "$HARNESS" = "rootfs_harness" ] || [ "$HARNESS" = "sb_harness" ]; then
+  MODS="ry_interp ry_interp_mem ry_interp_simd ry_mmu ry_framebuffer ry_dart ry_devices ry_dsc ry_pager ry_macho ry_zip ry_vfs ry_app_loader ry_ipa_frameworks ry_rootfs ry_userspace ry_engine ry_sptm"
 else
-  MODS="ry_interp ry_interp_mem ry_interp_simd ry_mmu ry_framebuffer ry_dart ry_devices ry_macho"
+  MODS="ry_interp ry_interp_mem ry_interp_simd ry_mmu ry_framebuffer ry_dart ry_devices ry_macho ry_sptm"
 fi
 EXTRA=""
 for extra in "$@"; do
@@ -46,8 +46,8 @@ done
   -c "$HARNESS.c" -o "$HARNESS.obj"
 
 OBJS="$HARNESS.obj kernel32.lib"
-if [ "$HARNESS" = "app_harness" ] || [ "$HARNESS" = "desktop_harness" ] || [ "$HARNESS" = "rootfs_harness" ]; then OBJS="$OBJS chkstk.obj"; fi
-if [ "$HARNESS" = "kc_full" ]; then OBJS="$OBJS kc_embed.obj"; fi
+if [ "$HARNESS" = "app_harness" ] || [ "$HARNESS" = "desktop_harness" ] || [ "$HARNESS" = "rootfs_harness" ] || [ "$HARNESS" = "sb_harness" ]; then OBJS="$OBJS chkstk.obj"; fi
+if [ "$HARNESS" = "kc_full" ] || [ "$HARNESS" = "kc_dump" ] || [ "$HARNESS" = "kc_sptm" ]; then OBJS="$OBJS kc_embed.obj"; fi
 for f in $MODS; do OBJS="$OBJS $f.obj"; done
 # shellcheck disable=SC2086
 "$LLD" -NODEFAULTLIB -ENTRY:main -SUBSYSTEM:console -OUT:"$HARNESS.exe" $OBJS

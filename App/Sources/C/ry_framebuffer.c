@@ -94,6 +94,26 @@ void ry_fb_guest_fill(uint32_t rgba) {
     g_guest_wrote = 1;
 }
 
+void ry_fb_mark_guest(void) { g_guest_wrote = 1; }
+
+void ry_fb_rect(int x, int y, int w, int h, uint32_t rgba) {
+    if (!g_fb || w <= 0 || h <= 0) return;
+    int x0 = x < 0 ? 0 : x, y0 = y < 0 ? 0 : y;
+    int x1 = x + w > (int)RY_FB_WIDTH ? (int)RY_FB_WIDTH : x + w;
+    int y1 = y + h > (int)RY_FB_HEIGHT ? (int)RY_FB_HEIGHT : y + h;
+    uint8_t r = (uint8_t)(rgba >> 24), g = (uint8_t)(rgba >> 16),
+            b = (uint8_t)(rgba >> 8), a = (uint8_t)rgba;
+    for (int yy = y0; yy < y1; yy++) {
+        uint8_t *row = g_fb + ((yy * (int)RY_FB_WIDTH) + x0) * 4;
+        for (int xx = x0; xx < x1; xx++) {
+            row[0] = r; row[1] = g; row[2] = b; row[3] = a;
+            row += 4;
+        }
+    }
+    g_is_test = 0;
+    g_guest_wrote = 1;
+}
+
 int ry_fb_is_test_pattern(void) { return g_is_test; }
 int ry_fb_has_guest_output(void) { return g_guest_wrote; }
 

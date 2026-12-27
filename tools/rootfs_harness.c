@@ -306,6 +306,20 @@ int main(void) {
     puts_("persist: "); puts_(back); putc_('\n');
     if (strcmp(back, "RYOS-PERSIST-OK") != 0) return 9;
 
+    /* SpringBoard checkInPorts / setHasFinishedLaunching state file. */
+    RyVfsStat rst;
+    if (ry_rootfs_stat(r, "/private/var/run/com.apple.springboard.services", &rst) != 0)
+        return 10;
+    puts_("springboard ready file OK\n");
+
+    /* GSEvent routing to a foreground third-party app. */
+    ry_userspace_app_push(((uint64_t)RY_TOUCH_DOWN << 32) | ((uint64_t)123 << 16) | 456, 1);
+    uint64_t ev = 0, eid = 0;
+    if (!ry_userspace_app_input(&ev, &eid) ||
+        ev != (((uint64_t)RY_TOUCH_DOWN << 32) | ((uint64_t)123 << 16) | 456) || eid != 1)
+        return 11;
+    puts_("app input route OK\n");
+
     ry_engine_shutdown();
     puts_("DONE\n");
     return 0;

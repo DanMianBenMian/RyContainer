@@ -36,6 +36,8 @@ void ry_fb_draw_test_pattern(void);   /* recognisable startup image */
 void ry_fb_clear(void);               /* solid black */
 void ry_fb_fill(uint32_t rgba);       /* solid RGBA8888 color */
 void ry_fb_guest_fill(uint32_t rgba); /* guest-origin fill, marks guest output */
+void ry_fb_mark_guest(void);          /* mark any subsequent guest-origin write */
+void ry_fb_rect(int x, int y, int w, int h, uint32_t rgba); /* guest-origin rect */
 int  ry_fb_is_test_pattern(void);     /* 1 while showing the test pattern */
 int  ry_fb_has_guest_output(void);    /* 1 once guest wrote any framebuffer pixel */
 

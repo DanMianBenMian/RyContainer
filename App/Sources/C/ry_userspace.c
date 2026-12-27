@@ -64,6 +64,18 @@ static uint64_t g_total_insns;
 static RyUsAppDesc g_apps_cache[RY_US_MAX_APPS];
 static uint32_t g_apps_count;
 
+/* launchd bootstrap namespace: mirrors com.apple.SpringBoard.plist
+ * MachServices with HideUntilCheckIn / ResetAtClose semantics. */
+typedef struct {
+    char name[64];
+    uint64_t port;
+    uint32_t flags;
+    int published;
+} RyBootService;
+static RyBootService g_boot_svcs[RY_US_BOOTSTRAP_MAX];
+static uint32_t g_boot_svc_count;
+static uint64_t g_boot_next_port = 0x1000ull;
+
 int ry_engine_app_svc_handler(RyInterp *in, uint32_t imm, void *ctx);
 static int desktop_svc_handler(RyInterp *in, uint32_t imm, void *ctx);
 
@@ -103,6 +115,9 @@ int ry_userspace_init(RyInterp *in, uint8_t *ram, uint64_t ram_size,
     g_resolver = resolver; g_resolver_ctx = resolver_ctx;
     g_app_bytes = app_bytes; g_app_bytes_ctx = app_bytes_ctx;
     g_q_head = g_q_tail = 0;
+    memset(g_boot_svcs, 0, sizeof(g_boot_svcs));
+    g_boot_svc_count = 0;
+    g_boot_next_port = 0x1000ull;
     g_desktop_exited = 0;
     g_stop = 0;
     g_total_insns = 0;
@@ -257,26 +272,10 @@ static void switch_to(RyUsProc *p) {
     in->uart_byte = g_uart;
 }
 
-static void fb_rect(int x, int y, int w, int h, uint32_t rgba) {
-    uint8_t *fb = (uint8_t *)ry_fb_pixels();
-    if (!fb || w <= 0 || h <= 0) return;
-    int x0 = x < 0 ? 0 : x, y0 = y < 0 ? 0 : y;
-    int x1 = x + w > (int)RY_FB_WIDTH ? (int)RY_FB_WIDTH : x + w;
-    int y1 = y + h > (int)RY_FB_HEIGHT ? (int)RY_FB_HEIGHT : y + h;
-    uint8_t r = (uint8_t)(rgba >> 24), g = (uint8_t)(rgba >> 16),
-            b = (uint8_t)(rgba >> 8), a = (uint8_t)rgba;
-    for (int yy = y0; yy < y1; yy++) {
-        uint8_t *row = fb + ((yy * RY_FB_WIDTH) + x0) * 4;
-        for (int xx = x0; xx < x1; xx++) {
-            row[0] = r; row[1] = g; row[2] = b; row[3] = a;
-            row += 4;
-        }
-    }
-}
-
 static void fb_blit(int x, int y, int w, int h, uint64_t src_va) {
     uint8_t *fb = (uint8_t *)ry_fb_pixels();
     if (!fb || w <= 0 || h <= 0 || !src_va) return;
+    ry_fb_mark_guest();
     if (x < 0 || y < 0 || x + w > (int)RY_FB_WIDTH || y + h > (int)RY_FB_HEIGHT) return;
     uint64_t bytes = (uint64_t)w * (uint64_t)h * 4u;
     if (src_va + bytes > g_in->mem_size) return;
@@ -409,11 +408,91 @@ int ry_userspace_vfs_svc(RyInterp *in, uint64_t call) {
     }
 }
 
+/* launchd bootstrap namespace: CHECK_IN / LOOK_UP / PUBLISH (checkInPorts).
+ * HideUntilCheckIn services are registered at boot but only become visible
+ * after SpringBoard's checkInPorts makes them available, matching Apple's
+ * com.apple.SpringBoard.plist semantics. */
+static RyBootService *boot_find(const char *name, uint32_t len) {
+    for (uint32_t i = 0; i < g_boot_svc_count; i++) {
+        uint32_t n = (uint32_t)strlen(g_boot_svcs[i].name);
+        if (n == len && memcmp(g_boot_svcs[i].name, name, len) == 0)
+            return &g_boot_svcs[i];
+    }
+    return NULL;
+}
+
+int ry_userspace_app_input(uint64_t *encoded, uint64_t *id_out) {
+    if (g_q_head == g_q_tail) return 0;
+    RyTouchEv *e = &g_q[g_q_head];
+    g_q_head = (g_q_head + 1) & 63;
+    if (encoded) *encoded = ((uint64_t)e->type << 32) | ((uint64_t)e->x << 16) | e->y;
+    if (id_out) *id_out = e->id;
+    return 1;
+}
+
+void ry_userspace_app_push(uint64_t encoded, uint64_t id) {
+    int next = (g_q_tail + 1) & 63;
+    if (next == g_q_head) return;
+    g_q[g_q_tail].type = (uint32_t)(encoded >> 32);
+    g_q[g_q_tail].x = (uint32_t)((encoded >> 16) & 0xffffu);
+    g_q[g_q_tail].y = (uint32_t)(encoded & 0xffffu);
+    g_q[g_q_tail].id = (uint32_t)id;
+    g_q_tail = next;
+}
+
+int ry_userspace_bootstrap_svc(RyInterp *in) {
+    RyCpu *c = &in->cpu;
+    uint64_t op = c->x[0];
+    uint64_t ptr = c->x[1], len = c->x[2];
+    if (op == RY_BOOTSTRAP_PUBLISH) {
+        uint32_t n = 0;
+        for (uint32_t i = 0; i < g_boot_svc_count; i++) {
+            if (!g_boot_svcs[i].published) { g_boot_svcs[i].published = 1; n++; }
+        }
+        c->x[0] = n;
+        return 1;
+    }
+    if (len == 0 || len > 63 || ptr + len > in->mem_size) {
+        c->x[0] = (uint64_t)-1;
+        return 1;
+    }
+    char name[64];
+    memcpy(name, in->mem + ptr, (size_t)len);
+    name[len] = 0;
+    RyBootService *s = boot_find(name, len);
+    if (op == RY_BOOTSTRAP_CHECK_IN) {
+        if (!s) {
+            if (g_boot_svc_count >= RY_US_BOOTSTRAP_MAX) { c->x[0] = (uint64_t)-1; return 1; }
+            s = &g_boot_svcs[g_boot_svc_count++];
+            memset(s, 0, sizeof(*s));
+            memcpy(s->name, name, (size_t)len + 1);
+            s->port = g_boot_next_port++;
+            s->flags = (uint32_t)c->x[3];
+            s->published = !(s->flags & RY_BOOT_HIDE_UNTIL_CHECK_IN);
+        }
+        c->x[0] = s->port;
+        return 1;
+    }
+    if (op == RY_BOOTSTRAP_LOOK_UP) {
+        c->x[0] = (s && s->published) ? s->port : (uint64_t)-1;
+        return 1;
+    }
+    return 0;
+}
+
 static int desktop_svc_handler(RyInterp *in, uint32_t imm, void *ctx) {
     (void)imm; (void)ctx;
     RyCpu *c = &in->cpu;
     uint64_t call = c->x[16];
     if (ry_userspace_vfs_svc(in, call)) return 0;
+    if (call == RY_US_SVC_BOOTSTRAP) {
+        ry_userspace_bootstrap_svc(in);
+        return 0;
+    }
+    if (call == RY_US_SVC_APP_INPUT) {
+        ry_userspace_app_push(c->x[0], c->x[1]);
+        return 0;
+    }
     if (call == RY_US_SVC_EXEC) {
         /* pid 1 launches the SpringBoard desktop process. */
         uint32_t slot = (uint32_t)c->x[0];
@@ -435,7 +514,7 @@ static int desktop_svc_handler(RyInterp *in, uint32_t imm, void *ctx) {
         return RY_ERR_HALT;
     }
     if (call == RY_US_SVC_FB_RECT) {
-        fb_rect((int)c->x[0], (int)c->x[1], (int)c->x[2], (int)c->x[3], (uint32_t)c->x[4]);
+        ry_fb_rect((int)c->x[0], (int)c->x[1], (int)c->x[2], (int)c->x[3], (uint32_t)c->x[4]);
         return 0;
     }
     if (call == RY_US_SVC_FB_BLIT) {
@@ -477,6 +556,9 @@ static int desktop_svc_handler(RyInterp *in, uint32_t imm, void *ctx) {
             return 0;
         }
         g_app.loaded = 1;
+        /* BackBoard-style scene attach: give the foreground app a clean
+         * surface to composite onto; the desktop stops repainting it. */
+        ry_fb_guest_fill(0xff0b1424u);
         g_app.app_index = (int32_t)idx;
         g_app.thunks = g_app_thunks;
         g_app.thunk_count = load.thunk_count;
@@ -605,6 +687,8 @@ void ry_userspace_shutdown(void) {
     g_initialized = 0;
     g_stop = 1;
     g_q_head = g_q_tail = 0;
+    memset(g_boot_svcs, 0, sizeof(g_boot_svcs));
+    g_boot_svc_count = 0;
     memset(&g_init, 0, sizeof(g_init));
     memset(&g_desktop, 0, sizeof(g_desktop));
     memset(&g_app, 0, sizeof(g_app));

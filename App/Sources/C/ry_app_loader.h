@@ -13,6 +13,9 @@
 #define RY_APP_SVC_VFS_READ   0x52595903u /* x0=pathptr, x1=pathlen, x2=buf, x3=cap */
 #define RY_APP_SVC_VFS_WRITE  0x52595904u /* x0=pathptr, x1=pathlen, x2=buf, x3=len */
 #define RY_APP_SVC_BRIDGE     0x52595905u /* x0=op, x1=argptr, x2=arglen */
+#define RY_APP_SVC_FB_RECT    0x52595910u /* x0=x x1=y x2=w x3=h x4=0xRRGGBBAA */
+#define RY_APP_SVC_INPUT      0x52595912u /* ret x0=(type<<32)|(x<<16)|y ; x1=id */
+#define RY_APP_SVC_TIME       0x52595916u /* ret x0 = monotonic milliseconds */
 
 #define RY_APP_MAX_DYLIBS 64
 

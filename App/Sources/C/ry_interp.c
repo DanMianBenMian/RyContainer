@@ -159,11 +159,42 @@ int ry_interp_step(RyInterp *in) {
      * Without this the very first indirect call in SpringBoard.framework hits
      * RY_ERR_UNSUPPORTED. */
     if ((insn & 0xfffff000) == 0xd5032000 ||
-        (insn & 0xfffff000) == 0xd5032400 ||
-        (insn & 0xffe00000) == 0xdac00000) {
-        /* PAC hint space (pacia1716/autiasp/...) and PAUTH register forms
-         * (pacia/pacib/pacda/pacdb/autia/.../xpaci/xpacd, 0xdac1xxxx).
-         * XNU's arm_slide_rebase_and_sign_image uses pacia x16, x17 (0xdac10230). */
+        (insn & 0xfffff000) == 0xd5032400) {
+        /* PAC hint space (pacia1716/autiasp/pacibsp/autibsp/...):
+         * no PAC keys in the interpreter, so stack signed/verify are NOPs. */
+        return RY_OK;
+    }
+    /* PAUTH (register), 0xdac1xxxx:
+     *   bits[15:12] opc: 0=pacia/pacib/pacda/pacdb, 1=autia/...,
+     *                    2=paciza/..., 3=autiza/..., 4=xpaci/xpacd
+     *   bits[11:10]  key: A/B/D, bits[9:5]=Rn (modifier), bits[4:0]=Rd
+     * Hardware PAC keys live in the CPU and cannot be read from EL0.  Our
+     * "fake hardware" uses keyless PAC stripping: every PAUTH register op
+     * produces a clean 48-bit VA in Rd (bits[63:48] cleared).  This makes
+     * the standard libobjc weak-ref sequence
+     *   autia x16, x17 ; mov x17, x16 ; xpaci x17 ; cmp x16, x17 ; b.eq
+     * succeed instead of trapping at brk #0xc470, and lets blraa/blraaz
+     * receive a valid VA rather than a tagged pointer. */
+    if ((insn & 0xffe00000) == 0xdac00000) {
+        unsigned opc = BITS(insn, 15, 12);
+        unsigned rd  = BITS(insn, 4, 0);
+        if (opc <= 4) {
+            uint64_t v = X(rd);
+            uint64_t clean = v & 0x0000ffffffffffffull;
+            /* iOS 27 libobjcMsgSend24 stores PAC32-signed function pointers
+             * whose low 48 bits are a DSC VA biased by -0x10a000000 (the
+             * 32-bit alias window starts at 0x76000000).  A tagged pointer
+             * landing in that alias window is translated back to the primary
+             * DSC VA before use.  Verified with the real 27b2 SpringBoard:
+             * 0x80140000a0c4db30 -> 0xa0c4db30 -> 0x1aac4db30 (libobjc). */
+            if (in->pac_strip && (v >> 48) != 0 &&
+                clean >= 0x76000000ull && clean < 0x180000000ull) {
+                uint64_t mapped = clean + 0x10a000000ull;
+                if (mapped >= 0x180000000ull && mapped < 0x2d3bc0000ull)
+                    clean = mapped;
+            }
+            XSET(rd, clean);
+        }
         return RY_OK;
     }
     /* ===== Unconditional branch (register): BR/BLR/RET/ERET/DRPS + arm64e PAC
@@ -179,6 +210,9 @@ int ry_interp_step(RyInterp *in) {
     if ((insn & 0xfe000000) == 0xd6000000) {
         unsigned opc = BITS(insn, 24, 21);
         uint64_t target = X(BITS(insn, 9, 5));
+        /* BRAA/BLRAA/BRAZ/... can carry a PAC tag on the target register. */
+        if (in->pac_strip && cpu->el == 0)
+            target &= 0x0000ffffffffffffull;
         if (in->thunk_handler && in->thunk_count) {
             uint64_t rel = target - in->thunk_base;
             uint64_t span = (uint64_t)in->thunk_count * RY_THUNK_STRIDE;
@@ -625,6 +659,16 @@ int ry_interp_step(RyInterp *in) {
             }
             return rc;
         }
+    }
+
+    /* Apple SPTM/TXM `genter` monitor calls (iOS 17+ arm64e kernelcache).
+     * In native-call mode the kernel executes a private instruction that
+     * raises an undefined-instruction exception to its own vector, where the
+     * EL2 monitor intercepts it. In our interpreter we service the monitor
+     * endpoint directly, with the same x0 return / PC+4 contract. */
+    if ((insn == 0x00201420u || insn == 0xd4e00000u) && in->sptm_handler) {
+        int src = in->sptm_handler(in, insn, cpu->x[16], in->sptm_ctx);
+        if (src == 1) return RY_OK;
     }
 
     in->unsupported_insn = insn;

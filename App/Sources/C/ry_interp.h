@@ -56,6 +56,11 @@ typedef int (*ry_page_fault_fn)(struct RyInterp *in, uint64_t page_va, void *ctx
 #define RY_PAGE_SHIFT   12u
 #define RY_PAGE_SIZE    (1ull << RY_PAGE_SHIFT)
 
+/* Optional Apple SPTM/TXM `genter` monitor-call handler.
+ * Returns 1 when the instruction was handled (PC already advanced). */
+typedef int (*ry_interp_sptm_fn)(struct RyInterp *in, uint32_t word,
+                                 uint64_t x16, void *ctx);
+
 typedef struct RyInterp {
     RyCpu cpu;
     uint8_t *mem;
@@ -112,6 +117,10 @@ typedef struct RyInterp {
     uint32_t thunk_count;
     ry_thunk_fn thunk_handler;
     void *thunk_ctx;
+
+    /* Apple SPTM monitor call (`genter` 0x00201420 / 0xd4e00000). */
+    ry_interp_sptm_fn sptm_handler;
+    void *sptm_ctx;
 
     /* Sparse guest address space + demand paging (DSC-backed). */
     ry_page_fault_fn page_fault;

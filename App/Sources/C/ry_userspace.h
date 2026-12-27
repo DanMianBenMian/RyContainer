@@ -31,6 +31,11 @@ void ry_userspace_attach(RyInterp *in, uint8_t *ram, uint64_t ram_size);
 void ry_userspace_attach_vfs(RyRootfs *rootfs);
 /* Returns 1 if `call` was a rootfs syscall (and wrote the guest return), 0 otherwise. */
 int  ry_userspace_vfs_svc(RyInterp *in, uint64_t call);
+/* Returns 1 if `call` was a launchd bootstrap syscall, 0 otherwise. */
+int  ry_userspace_bootstrap_svc(RyInterp *in);
+/* Pop one queued GSEvent-equivalent touch for a foreground third-party app. */
+int  ry_userspace_app_input(uint64_t *encoded, uint64_t *id_out);
+void ry_userspace_app_push(uint64_t encoded, uint64_t id);
 int  ry_userspace_init(RyInterp *in, uint8_t *ram, uint64_t ram_size,
                        void (*uart)(char),
                        int (*thunk_handler)(void *, RyInterp *, uint32_t),

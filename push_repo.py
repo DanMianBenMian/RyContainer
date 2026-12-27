@@ -128,18 +128,22 @@ def main():
     new_tree = api(f'/repos/{REPO}/git/trees', 'POST',
                    {'base_tree': base_tree, 'tree': tree})
     commit = api(f'/repos/{REPO}/git/commits', 'POST', {
-        'message': 'feat(v16): full guest rootfs + launchd + SpringBoard desktop\n\n'
-                   '- Documents/rootfs becomes guest "/": /private/etc, /private/var/mobile,\n'
-                   '  /dev + /proc virtual filesystems, /var /tmp /etc virtual symlinks\n'
-                   '- guest /sbin/init (pid1) prints iPad10 identity, mounts, os-release,\n'
-                   '  execs SpringBoard; EL0 cooperative scheduler runs init + desktop + IPA\n'
-                   '- guest SpringBoard arm64 Mach-O: status bar, Spotlight, icon grid,\n'
-                   '  Dock, Control Center, App Switcher, Settings, Files, Notes, Sileo,\n'
-                   '  Terminal, Home key; 15 stock apps + imported IPA icons\n'
-                   '- RootView now maps ry_engine_fb_pixels() with inverse-scaled touch\n'
-                   '  injection; no host top bar or synthetic desktop overlay\n'
-                   '- Swift bridges real PNG icons (64x64 RGBA) and IPA bytes to guest\n'
-                   '- local harnesses: rootfs/desktop/app all pass\n',
+        'message': 'feat(v16.1): real SpringBoard startup chain + PAC32 + IPA foreground\n\n'
+                   '- ry_interp.c: keyless arm64e PAC stripping (PAUTH opc 0..4, EL0\n'
+                   '  branch targets) + iOS 27 libobjcMsgSend24 PAC32 alias bias\n'
+                   '  (+0x10a000000); real SpringBoard advances 77 -> 345 insns to first\n'
+                   '  mach_timebase_info_trap, and 2M insns with a minimal Mach shim\n'
+                   '- guest launchd checks in 12 real MachServices from\n'
+                   '  com.apple.SpringBoard.plist (HideUntilCheckIn / ResetAtClose)\n'
+                   '- guest SpringBoard follows _SBSystemAppMain -> _UIApplicationMain\n'
+                   '  -> _SBCommonInitialize/checkInPorts -> FBSystemShellInitialize ->\n'
+                   '  setHasFinishedLaunching -> CFRunLoop/GSEventRunModal\n'
+                   '- third-party IPA foreground: desktop stops repainting the app\n'
+                   '  surface, GSEvents route via RY_US_SVC_APP_INPUT / RY_APP_SVC_INPUT,\n'
+                   '  Home bar stays SpringBoard-owned\n'
+                   '- rootfs ships real com.apple.SpringBoard.plist; ry_fb_rect +\n'
+                   '  ry_fb_mark_guest fix guest-output detection\n'
+                   '- local harnesses: rootfs/desktop/app/sb all pass\n',
         'tree': new_tree['sha'],
         'parents': [base_sha],
     })

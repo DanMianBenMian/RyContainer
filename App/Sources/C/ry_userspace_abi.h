@@ -37,6 +37,20 @@
 #define RY_US_SVC_MOUNTINFO  0x5259592au /* x0=bufVA x1=cap -> x0=len */
 #define RY_US_SVC_CHDIR      0x5259592bu /* x0=pathVA x1=len */
 #define RY_US_SVC_DEVICE     0x5259592cu /* x0=bufVA x1=cap -> x0=len (iPad10 ID) */
+/* launchd bootstrap / MachServices (matches com.apple.SpringBoard.plist):
+ * CHECK_IN  x0=op x1=nameVA x2=len x3=flags -> x0=port (or -1)
+ * LOOK_UP   x0=op x1=nameVA x2=len          -> x0=port (or -1 if hidden)
+ * PUBLISH   x0=op                           -> x0=count of newly visible ports
+ * HideUntilCheckIn services only become visible after SpringBoard calls
+ * checkInPorts (PUBLISH), exactly like Apple's launchd bootstrap namespace. */
+#define RY_US_SVC_BOOTSTRAP  0x5259592du
+#define RY_BOOTSTRAP_CHECK_IN  0u
+#define RY_BOOTSTRAP_LOOK_UP   1u
+#define RY_BOOTSTRAP_PUBLISH   2u
+#define RY_BOOT_HIDE_UNTIL_CHECK_IN 1u
+#define RY_BOOT_RESET_AT_CLOSE      2u
+#define RY_US_BOOTSTRAP_MAX  64u
+#define RY_US_SVC_APP_INPUT  0x5259592eu /* x0=encoded event x1=id -> forward to foreground app */
 
 /* open() flags (identical to RY_VFS_F_*) */
 #define RY_O_RDONLY  1u

@@ -899,7 +899,23 @@ int ry_engine_app_svc_handler(RyInterp *in, uint32_t imm, void *ctx) {
     RyCpu *c = &in->cpu;
     uint64_t call = c->x[16];
     if (ry_userspace_vfs_svc(in, call)) return 0;
+    if (call == RY_US_SVC_BOOTSTRAP) { ry_userspace_bootstrap_svc(in); return 0; }
     if (call == RY_US_SVC_YIELD) return RY_ERR_YIELD;
+    if (call == RY_APP_SVC_FB_RECT || call == RY_US_SVC_FB_RECT) {
+        ry_fb_rect((int)c->x[0], (int)c->x[1], (int)c->x[2], (int)c->x[3], (uint32_t)c->x[4]);
+        c->x[0] = 0;
+        return 0;
+    }
+    if (call == RY_APP_SVC_INPUT || call == RY_US_SVC_INPUT) {
+        uint64_t ev = 0, id = 0;
+        if (ry_userspace_app_input(&ev, &id)) { c->x[0] = ev; c->x[1] = id; }
+        else { c->x[0] = 0; c->x[1] = 0; }
+        return 0;
+    }
+    if (call == RY_APP_SVC_TIME || call == RY_US_SVC_TIME) {
+        c->x[0] = ry_userspace_insns() / 10000ull;
+        return 0;
+    }
     if (call == RY_APP_SVC_EXIT) {
         in->halted = 1;
         return RY_ERR_HALT;

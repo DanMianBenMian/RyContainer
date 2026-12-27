@@ -101,6 +101,36 @@ static const RyInitFile g_files[] = {
     { "/private/etc/group", "root:x:0:\nwheel:x:0:root\nmobile:x:501:\n" },
     { "/private/etc/rc.conf", "hostname=ryos-ipad10\nrootfs=Documents/rootfs\n" },
     { "/private/etc/motd", "RyOS 27.0 beta 2 (24A5370h) -- root backed by App Documents/rootfs\n" },
+    /* Shape of Apple's /System/Library/LaunchDaemons/com.apple.SpringBoard.plist:
+     * KeepAlive job run as mobile, publishing MachServices whose
+     * HideUntilCheckIn entries are only exposed after SpringBoard's
+     * checkInPorts.  These names are the real SpringBoard/bootstrap ports. */
+    { "/System/Library/LaunchDaemons/com.apple.SpringBoard.plist",
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+      "<plist version=\"1.0\"><dict>\n"
+      "<key>Label</key><string>com.apple.SpringBoard</string>\n"
+      "<key>UserName</key><string>mobile</string>\n"
+      "<key>KeepAlive</key><true/>\n"
+      "<key>ThrottleInterval</key><integer>5</integer>\n"
+      "<key>ProgramArguments</key><array>\n"
+      "<string>/System/Library/CoreServices/SpringBoard.app/SpringBoard</string>\n"
+      "</array>\n"
+      "<key>MachServices</key><dict>\n"
+      "<key>PurpleSystemEventPort</key><dict><key>ResetAtClose</key><true/></dict>\n"
+      "<key>com.apple.CARenderServer</key><dict><key>ResetAtClose</key><true/></dict>\n"
+      "<key>com.apple.SBUserNotification</key><true/>\n"
+      "<key>com.apple.UIKit.statusbarserver</key><true/>\n"
+      "<key>com.apple.iohideventsystem</key><dict><key>ResetAtClose</key><true/></dict>\n"
+      "<key>com.apple.springboard</key><dict><key>ResetAtClose</key><true/></dict>\n"
+      "<key>com.apple.springboard.services</key><dict><key>ResetAtClose</key><true/></dict>\n"
+      "<key>com.apple.springboard.appstatechanged</key><dict><key>HideUntilCheckIn</key><true/></dict>\n"
+      "<key>com.apple.springboard.processassertionservices</key>"
+      "<dict><key>HideUntilCheckIn</key><true/><key>ResetAtClose</key><true/></dict>\n"
+      "<key>com.apple.springboard.processinvalidation</key>"
+      "<dict><key>HideUntilCheckIn</key><true/></dict>\n"
+      "<key>com.apple.backboard.display.services</key><true/>\n"
+      "<key>com.apple.backboard.hid-services.xpc</key><true/>\n"
+      "</dict></dict></plist>\n" },
 };
 #define FILE_COUNT ((uint32_t)(sizeof(g_files) / sizeof(g_files[0])))
 
