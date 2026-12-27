@@ -9,6 +9,7 @@
 #include "ry_pager.h"
 #include "ry_app_loader.h"
 #include "ry_interp.h"
+#include "ry_mach.h"
 
 extern void *CreateFileA(const char *, unsigned, unsigned, void *, unsigned, unsigned, void *);
 extern int ReadFile(void *, void *, unsigned, unsigned *, void *);
@@ -172,6 +173,7 @@ static uint8_t g_bitmap[0x300000000ull / RY_PAGE_SIZE / 8u];
 static RyDsc g_dsc;
 static RyPager g_pager;
 static RyInterp g_in;
+static RyMach g_mach;
 
 static int commit_page(void *ctx, uint64_t page_va) {
     (void)ctx;
@@ -195,40 +197,52 @@ static uint64_t dsc_resolver(void *ctx, const char *name,
     return ry_dsc_symbol(&g_dsc, name, &va) ? va : 0;
 }
 
+static uint32_t g_trap_hist[128];
 static uint64_t g_svc_count;
+static uint32_t g_mach_next_port = 0x400u;
+static uint64_t g_mach_vm_heap = 0x40000000ull;
+static uint32_t g_msg_log_count;
+
+static uint32_t mach_alloc_port(void) { return g_mach_next_port++; }
+
+static int guest_put32(RyInterp *in, uint64_t va, uint32_t v) {
+    if (!ry_ensure_page(in, va) || va + 4 > in->mem_size) return 0;
+    memcpy(in->mem + va, &v, 4);
+    return 1;
+}
+static int guest_get32(RyInterp *in, uint64_t va, uint32_t *out) {
+    if (!ry_ensure_page(in, va) || va + 4 > in->mem_size) return 0;
+    memcpy(out, in->mem + va, 4);
+    return 1;
+}
+
+/* Delegate to the production ry_mach trap layer, with lightweight tracing. */
 static int svc_probe(RyInterp *in, unsigned imm, void *ctx) {
-    (void)ctx;
+    (void)ctx; (void)imm;
     g_svc_count++;
-    uint64_t num = in->cpu.x[16];
-    if (g_svc_count <= 60) {
-        emit("  SVC #"); emit_u64(imm);
-        emit(" at "); emit_hex(in->cpu.pc - 4);
-        emit(" x0="); emit_hex(in->cpu.x[0]);
-        emit(" x16="); emit_hex(num);
-        emit("\n");
-    }
-    if ((int64_t)num < 0) {
-        switch ((int64_t)num) {
-        case -89: { /* mach_timebase_info_trap */
-            uint64_t p = in->cpu.x[0];
-            if (ry_ensure_page(in, p) && p + 8 <= in->mem_size) {
-                uint32_t one = 1;
-                memcpy(in->mem + p, &one, 4);
-                memcpy(in->mem + p + 4, &one, 4);
-            }
-            in->cpu.x[0] = 0;  /* KERN_SUCCESS */
-            break;
+    uint64_t *x = in->cpu.x;
+    int64_t num = (int64_t)x[16];
+    if (num >= 0) { x[0] = (uint64_t)-1; return 0; }
+    if (-num >= 0 && -num < 128) g_trap_hist[-num]++;
+    if (g_msg_log_count < 20 && (num == -47 || num == -31 || num == -32)) {
+        g_msg_log_count++;
+        emit("  MSG trap="); emit_u64((uint64_t)(-num));
+        if (num == -47) {
+            emit(" opt="); emit_hex(x[1]);
+            emit(" rport="); emit_hex((uint32_t)x[3]);
+            emit(" lport="); emit_hex((uint32_t)(x[3] >> 32));
+            emit(" id="); emit_u64((uint32_t)(x[4] >> 32));
+            emit(" rcv="); emit_hex((uint32_t)(x[5] >> 32));
         }
-        case -27: in->cpu.x[0] = 0x1001; break;  /* thread_self_trap */
-        case -28: in->cpu.x[0] = 0x1002; break;  /* task_self_trap */
-        case -29: in->cpu.x[0] = 0x1003; break;  /* host_self_trap */
-        case -26: in->cpu.x[0] = 0x1004; break;  /* reply port */
-        default:  in->cpu.x[0] = 0x10000003ull; break; /* MACH_SEND_INVALID_DEST */
-        }
-    } else {
-        in->cpu.x[0] = (uint64_t)-1;  /* BSD error */
+        emit(" -> lr="); emit_hex(x[30]); emit("\n");
     }
-    return 0;  /* continue execution */
+    if (ry_mach_trap(&g_mach, in, num)) return 0;
+    if (g_svc_count <= 300) {
+        emit("  UNHANDLED MACH TRAP -"); emit_u64((uint64_t)(-num));
+        emit(" at "); emit_hex(in->cpu.pc - 4); emit("\n");
+    }
+    x[0] = 0x10000003ull; /* MACH_SEND_INVALID_DEST */
+    return 0;
 }
 
 extern int GetFileSizeEx(void *, int64_t *);
@@ -381,6 +395,7 @@ int main(int argc, char **argv) {
     for (uint64_t va = 0x2fe00000ull; va < 0x30000000ull; va += RY_PAGE_SIZE)
         g_bitmap[va >> RY_PAGE_SHIFT >> 3] |= (uint8_t)(1u << ((va >> RY_PAGE_SHIFT) & 7));
 
+    ry_mach_init(&g_mach, 0x40000000ull);
     ry_interp_reset(&g_in, app.entry);
     g_in.mem = g_sparse;
     g_in.mem_size = 0x300000000ull;
@@ -449,11 +464,37 @@ int main(int argc, char **argv) {
             WriteFile(df, g_in.mem + 0x1aac4ba00ull, 0x200, &w, 0);
             CloseHandle(df);
         }
+        df = CreateFileA("sb_site2.bin", 0x40000000u, 1u, 0, 2u, 0x80u, 0);
+        if (df != INVALID_HANDLE_VALUE) {
+            unsigned w = 0;
+            WriteFile(df, g_in.mem + 0x18e50a100ull, 0x200, &w, 0);
+            CloseHandle(df);
+        }
+    }
+    if (run && g_in.unsupported_pc == 0x53a920ull) {
+        uint64_t cands[] = { 0x1853a920ull, 0x1a53a920ull, 0x1b53a920ull,
+                             0x53a920ull, 0x10f3a920ull };
+        for (int ci = 0; ci < 5; ci++) {
+            uint64_t va = cands[ci];
+            if (ry_ensure_page(&g_in, va) && va + 16 <= g_in.mem_size) {
+                uint32_t w0, w1;
+                memcpy(&w0, g_in.mem + va, 4);
+                memcpy(&w1, g_in.mem + va + 4, 4);
+                emit("  CAND "); emit_hex(va); emit(" = ");
+                emit_hex(w0); emit(" "); emit_hex(w1); emit("\n");
+            }
+        }
     }
     emit("\n=== EXEC ===\nrc="); emit_u64((uint64_t)(int64_t)run);
     emit(" insns="); emit_u64(g_in.insns);
     emit(" pc="); emit_hex(g_in.cpu.pc);
     emit(" svcs="); emit_u64(g_svc_count);
+    emit("\n=== TRAP HIST ===\n");
+    for (uint32_t ti = 1; ti < 128; ti++) {
+        if (g_trap_hist[ti]) {
+            emit("  -"); emit_u64(ti); emit(" : "); emit_u64(g_trap_hist[ti]); emit("\n");
+        }
+    }
     emit("\nunsupported pc="); emit_hex(g_in.unsupported_pc);
     emit(" insn="); emit_hex(g_in.unsupported_insn);
     emit("\nfault va="); emit_hex(g_in.fault_va);

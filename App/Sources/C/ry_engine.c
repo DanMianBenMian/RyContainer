@@ -30,6 +30,7 @@
 #include "ry_ipa_frameworks.h"
 #include "ry_rootfs.h"
 #include "ry_userspace.h"
+#include "ry_mach.h"
 
 #if defined(__APPLE__)
 #include <sys/mman.h>
@@ -62,6 +63,7 @@ static int g_ready;
 
 /* Interpreter backend state */
 static RyInterp *g_interp;
+static RyMach g_mach;                  /* XNU Mach trap / MIG boundary */
 static uint8_t *g_ram;
 static uint64_t g_ram_bytes;
 
@@ -225,6 +227,7 @@ int ry_engine_init(uint64_t ram_bytes, int backend, RyEngineStatus *out) {
 #endif
     if (out) out->stage = 1;
 
+    ry_mach_init(&g_mach, 0x40000000ull);
     g_interp = (RyInterp *)calloc(1, sizeof(RyInterp));
     if (!g_interp) { if (out) set_detail(out, "CPU 状态分配失败"); return -2; }
     g_interp->mem = g_ram;
@@ -898,6 +901,9 @@ int ry_engine_app_svc_handler(RyInterp *in, uint32_t imm, void *ctx) {
     (void)imm; (void)ctx;
     RyCpu *c = &in->cpu;
     uint64_t call = c->x[16];
+    /* Negative x16 selects an XNU Mach trap (osfmk/kern/syscall_sw.c).
+     * Real DSC frameworks and imported IPAs cross this boundary directly. */
+    if ((int64_t)call < 0 && ry_mach_trap(&g_mach, in, (int64_t)call)) return 0;
     if (ry_userspace_vfs_svc(in, call)) return 0;
     if (call == RY_US_SVC_BOOTSTRAP) { ry_userspace_bootstrap_svc(in); return 0; }
     if (call == RY_US_SVC_YIELD) return RY_ERR_YIELD;

@@ -21,7 +21,7 @@ fi
 
 HARNESS="${RY_HARNESS:-kc_full}"
 if [ "$HARNESS" = "app_harness" ] || [ "$HARNESS" = "desktop_harness" ] || [ "$HARNESS" = "rootfs_harness" ] || [ "$HARNESS" = "sb_harness" ]; then
-  MODS="ry_interp ry_interp_mem ry_interp_simd ry_mmu ry_framebuffer ry_dart ry_devices ry_dsc ry_pager ry_macho ry_zip ry_vfs ry_app_loader ry_ipa_frameworks ry_rootfs ry_userspace ry_engine ry_sptm"
+  MODS="ry_interp ry_interp_mem ry_interp_simd ry_mmu ry_framebuffer ry_dart ry_devices ry_dsc ry_pager ry_macho ry_zip ry_vfs ry_app_loader ry_ipa_frameworks ry_rootfs ry_userspace ry_engine ry_sptm ry_mach"
 else
   MODS="ry_interp ry_interp_mem ry_interp_simd ry_mmu ry_framebuffer ry_dart ry_devices ry_macho ry_sptm"
 fi

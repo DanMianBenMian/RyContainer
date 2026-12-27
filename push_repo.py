@@ -128,22 +128,21 @@ def main():
     new_tree = api(f'/repos/{REPO}/git/trees', 'POST',
                    {'base_tree': base_tree, 'tree': tree})
     commit = api(f'/repos/{REPO}/git/commits', 'POST', {
-        'message': 'feat(v16.1): real SpringBoard startup chain + PAC32 + IPA foreground\n\n'
-                   '- ry_interp.c: keyless arm64e PAC stripping (PAUTH opc 0..4, EL0\n'
-                   '  branch targets) + iOS 27 libobjcMsgSend24 PAC32 alias bias\n'
-                   '  (+0x10a000000); real SpringBoard advances 77 -> 345 insns to first\n'
-                   '  mach_timebase_info_trap, and 2M insns with a minimal Mach shim\n'
-                   '- guest launchd checks in 12 real MachServices from\n'
-                   '  com.apple.SpringBoard.plist (HideUntilCheckIn / ResetAtClose)\n'
-                   '- guest SpringBoard follows _SBSystemAppMain -> _UIApplicationMain\n'
-                   '  -> _SBCommonInitialize/checkInPorts -> FBSystemShellInitialize ->\n'
-                   '  setHasFinishedLaunching -> CFRunLoop/GSEventRunModal\n'
-                   '- third-party IPA foreground: desktop stops repainting the app\n'
-                   '  surface, GSEvents route via RY_US_SVC_APP_INPUT / RY_APP_SVC_INPUT,\n'
-                   '  Home bar stays SpringBoard-owned\n'
-                   '- rootfs ships real com.apple.SpringBoard.plist; ry_fb_rect +\n'
-                   '  ry_fb_mark_guest fix guest-output detection\n'
-                   '- local harnesses: rootfs/desktop/app/sb all pass\n',
+        'message': 'feat(v16.2): DSC chained-fixup PAC rebasing + XNU Mach/MIG boundary\n\n'
+                   '- ry_interp.c: replace the incorrect +0x10a000000 PAC32 alias with\n'
+                   '  the real DYLD_CHAINED_PTR_ARM64E_AUTH_REBASE rule: strip PAC\n'
+                   '  (bits[63:48]) and add the 27b2 shared-cache base 0x180000000.\n'
+                   '  Verified on real DSC data: 0x801400000053a920 -> 0x18053a920,\n'
+                   '  0x80140000a0c4db30 -> 0x220c4db30. Real SpringBoard advances\n'
+                   '  544 -> 2,000,000 insns / 7,407 Mach traps with zero unsupported\n'
+                   '- ry_mach.h/.c: production minimal XNU Mach trap layer using the\n'
+                   '  exact mach_msg2_trap packed header (x2..x6), MIG reply with\n'
+                   '  port descriptor for task_get_special_port (id 3409 -> 3509)\n'
+                   '  so TASK_BOOTSTRAP_PORT resolves to launchd, plus vm_allocate,\n'
+                   '  mach_port_allocate/construct, mach_reply_port, mach_timebase_info\n'
+                   '- ry_engine.c: wire ry_mach into the EL0 SVC handler for negative\n'
+                   '  x16 (real DSC frameworks and imported IPAs)\n'
+                   '- local harnesses: app/desktop/rootfs all pass\n',
         'tree': new_tree['sha'],
         'parents': [base_sha],
     })

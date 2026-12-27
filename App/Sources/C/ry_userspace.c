@@ -21,6 +21,7 @@
 #include "ry_framebuffer.h"
 #include "ry_rootfs.h"
 #include "ry_app_loader.h"
+#include "ry_mach.h"
 
 #define RY_QUANTUM 400000ull
 

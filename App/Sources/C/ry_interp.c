@@ -111,6 +111,24 @@ static uint64_t nzcv_addsub(uint64_t a, uint64_t b, uint64_t r, int is64, int is
     return ((uint64_t)n << 31) | ((uint64_t)z << 30) | ((uint64_t)c << 29) | ((uint64_t)v << 28);
 }
 
+/* DSC __DATA contains un-rebased DYLD_CHAINED_PTR_ARM64E_AUTH_REBASE
+ * entries (auth=1, bind=0, key/diversity/next in bits[32..61],
+ * target=runtimeOffset in bits[31:0]).  On a real device dyld walks the
+ * chain and writes an authenticated pointer (PAC in bits[63:48] plus the
+ * rebased VA).  We map the DSC read-only and do not run dyld's rebase pass,
+ * so the raw chained entry reaches the interpreter.  Treating bits[63:48]
+ * as a PAC and stripping it exposes `target`, which must then be rebased
+ * against the shared-cache base 0x180000000.  Verified against the real
+ * 27b2 DSC: 0x801400000053a920 -> 0x18053a920 (A64 code),
+ * 0x80140000a0c4db30 -> 0x220c4db30 (A64 code). */
+static uint64_t ry_pac_va(uint64_t v) {
+    uint64_t clean = v & 0x0000ffffffffffffull;
+    if ((v >> 48) == 0 || clean >= 0x180000000ull) return clean;
+    uint64_t mapped = clean + 0x180000000ull;
+    if (mapped >= 0x180000000ull && mapped < 0x2d3bc0000ull) return mapped;
+    return clean;
+}
+
 /* ---------------- main decode ---------------- */
 
 int ry_interp_step(RyInterp *in) {
@@ -181,18 +199,9 @@ int ry_interp_step(RyInterp *in) {
         if (opc <= 4) {
             uint64_t v = X(rd);
             uint64_t clean = v & 0x0000ffffffffffffull;
-            /* iOS 27 libobjcMsgSend24 stores PAC32-signed function pointers
-             * whose low 48 bits are a DSC VA biased by -0x10a000000 (the
-             * 32-bit alias window starts at 0x76000000).  A tagged pointer
-             * landing in that alias window is translated back to the primary
-             * DSC VA before use.  Verified with the real 27b2 SpringBoard:
-             * 0x80140000a0c4db30 -> 0xa0c4db30 -> 0x1aac4db30 (libobjc). */
-            if (in->pac_strip && (v >> 48) != 0 &&
-                clean >= 0x76000000ull && clean < 0x180000000ull) {
-                uint64_t mapped = clean + 0x10a000000ull;
-                if (mapped >= 0x180000000ull && mapped < 0x2d3bc0000ull)
-                    clean = mapped;
-            }
+            /* Rebase un-patched DYLD_CHAINED_PTR_ARM64E_AUTH_REBASE entries
+             * coming from DSC __DATA (see ry_pac_va). */
+            if (in->pac_strip) clean = ry_pac_va(v);
             XSET(rd, clean);
         }
         return RY_OK;
@@ -210,9 +219,9 @@ int ry_interp_step(RyInterp *in) {
     if ((insn & 0xfe000000) == 0xd6000000) {
         unsigned opc = BITS(insn, 24, 21);
         uint64_t target = X(BITS(insn, 9, 5));
-        /* BRAA/BLRAA/BRAZ/... can carry a PAC tag on the target register. */
-        if (in->pac_strip && cpu->el == 0)
-            target &= 0x0000ffffffffffffull;
+        /* BRAA/BLRAA/BRAZ/... can carry a PAC tag or an un-rebased DSC
+         * chained-fixup auth_rebase entry on the target register. */
+        if (in->pac_strip && cpu->el == 0) target = ry_pac_va(target);
         if (in->thunk_handler && in->thunk_count) {
             uint64_t rel = target - in->thunk_base;
             uint64_t span = (uint64_t)in->thunk_count * RY_THUNK_STRIDE;
